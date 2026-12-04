@@ -68,7 +68,7 @@ export interface CoreSign {
 }
 
 const DARK = 0x04110e;
-const LAMP_HEIGHT = 5;
+const LAMP_HEIGHT = 6.4;
 
 function rgba(hex: string, alpha: number): string {
   const c = new THREE.Color(hex);
@@ -91,7 +91,7 @@ function canvasTexture(canvas: HTMLCanvasElement, anisotropy = 8): THREE.CanvasT
 /* ------------------------------------------------------------------ */
 
 /** The city floor as it looks in the real world: asphalt, pavements, paint. Albedo only — light comes from the lightmap. */
-export function createCityTexture(fontFamily: string, core: CoreSign[]): THREE.CanvasTexture {
+export function createCityTexture(fontFamily: string, core: CoreSign[], layout: CityLayout): THREE.CanvasTexture {
   const size = 2048;
   const s = size / (MAP_EXTENT * 2);
   const canvas = document.createElement('canvas');
@@ -283,6 +283,55 @@ export function createCityTexture(fontFamily: string, core: CoreSign[]): THREE.C
     });
   }
 
+  // Zebra crossings where each street meets its plaza.
+  for (const node of NODES) {
+    const [ux, uz] = towardsSpawn(node);
+    const cx = node.x + ux * (PLAZA_RADIUS + 2.2);
+    const cz = node.z + uz * (PLAZA_RADIUS + 2.2);
+    ctx.save();
+    ctx.translate(px(cx), px(cz));
+    ctx.rotate(Math.atan2(uz, ux));
+    ctx.fillStyle = 'rgba(226, 235, 228, 0.82)';
+    for (let lane = -ROAD_HALF + 0.35; lane < ROAD_HALF - 0.3; lane += 0.9) {
+      ctx.fillRect(-1.1 * s, lane * s, 2.2 * s, 0.5 * s);
+    }
+    ctx.restore();
+  }
+
+  // Shadows. Buildings throw them away from the moon; everything else just darkens the ground it stands on.
+  ctx.save();
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.9)';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+  for (const b of layout.buildings) {
+    ctx.shadowBlur = 0.9 * s;
+    ctx.shadowOffsetX = Math.min(2.4, b.h * 0.2) * s;
+    ctx.shadowOffsetY = -Math.min(3.4, b.h * 0.3) * s;
+    ctx.fillRect(px(b.x - b.hx), px(b.z - b.hz), b.hx * 2 * s, b.hz * 2 * s);
+    // Contact shadow all the way round the base.
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.shadowBlur = 0.5 * s;
+    ctx.fillRect(px(b.x - b.hx), px(b.z - b.hz), b.hx * 2 * s, b.hz * 2 * s);
+  }
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+  ctx.shadowBlur = 0.6 * s;
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+  for (const car of layout.cars) {
+    ctx.save();
+    ctx.translate(px(car.x), px(car.z));
+    ctx.rotate(-car.yaw);
+    ctx.fillRect(-2.05 * s, -0.8 * s, 4.1 * s, 1.6 * s);
+    ctx.restore();
+  }
+  for (const [x, z, stack] of CONTAINER_STACKS) {
+    ctx.shadowOffsetX = stack * 0.5 * s;
+    ctx.shadowOffsetY = -stack * 0.7 * s;
+    ctx.fillRect(px(x - CONTAINER_SIZE.length / 2), px(z - CONTAINER_SIZE.width / 2), CONTAINER_SIZE.length * s, CONTAINER_SIZE.width * s);
+  }
+  ctx.restore();
+
   return canvasTexture(canvas);
 }
 
@@ -443,13 +492,38 @@ interface BoxItem {
   tint: [number, number, number];
 }
 
+export interface Building {
+  x: number;
+  z: number;
+  hx: number;
+  hz: number;
+  h: number;
+}
+
+export interface ParkedCar {
+  x: number;
+  z: number;
+  yaw: number;
+  paint: [number, number, number];
+}
+
+/** Where everything solid stands. Computed once; the floor texture, the meshes and the collision all read from it. */
+export interface CityLayout {
+  buildings: Building[];
+  boxes: BoxItem[];
+  cars: ParkedCar[];
+  colliders: Box2[];
+  circles: Circle[];
+}
+
 const WALL_TINTS: [number, number, number][] = [
   [0.42, 0.44, 0.43],
-  [0.36, 0.27, 0.22],
+  [0.38, 0.25, 0.2],
   [0.27, 0.31, 0.35],
   [0.47, 0.43, 0.36],
   [0.3, 0.33, 0.31],
   [0.23, 0.25, 0.26],
+  [0.4, 0.27, 0.22],
 ];
 const CONTAINER_TINTS: [number, number, number][] = [
   [0.5, 0.2, 0.11],
@@ -458,24 +532,26 @@ const CONTAINER_TINTS: [number, number, number][] = [
   [0.55, 0.45, 0.12],
   [0.5, 0.5, 0.48],
 ];
-
 const CAR_PAINT: [number, number, number][] = [
-  [0.05, 0.05, 0.06],
-  [0.07, 0.11, 0.2],
-  [0.24, 0.05, 0.05],
-  [0.34, 0.36, 0.37],
-  [0.5, 0.5, 0.48],
-  [0.06, 0.14, 0.1],
+  [0.015, 0.016, 0.018],
+  [0.05, 0.055, 0.06],
+  [0.32, 0.34, 0.35],
+  [0.55, 0.56, 0.55],
+  [0.03, 0.07, 0.16],
+  [0.22, 0.03, 0.035],
+  [0.03, 0.1, 0.07],
 ];
 
-/** Where cars are parked: against the kerb, nose along the street. */
-function parkedCars(): { x: number; z: number; yaw: number; paint: [number, number, number] }[] {
+/** One storey, in world units. A figure is 1.8 tall. */
+export const FLOOR_HEIGHT = 2.9;
+
+function parkedCars(): ParkedCar[] {
   const rng = mulberry32(88);
-  const cars: { x: number; z: number; yaw: number; paint: [number, number, number] }[] = [];
+  const cars: ParkedCar[] = [];
   for (const road of ALL_ROADS) {
     const length = polylineLength(road);
     let side = rng() > 0.5 ? 1 : -1;
-    for (let d = 14; d < length - 12; d += 9 + rng() * 9) {
+    for (let d = 14; d < length - 12; d += 8 + rng() * 8) {
       side = -side;
       const [ax, az] = pointAlong(road, d - 0.5);
       const [bx, bz] = pointAlong(road, d + 0.5);
@@ -483,24 +559,27 @@ function parkedCars(): { x: number; z: number; yaw: number; paint: [number, numb
       const tx = (bx - ax) / len;
       const tz = (bz - az) / len;
       const [cx, cz] = pointAlong(road, d);
-      const x = cx - tz * side * (ROAD_HALF - 1.05);
-      const z = cz + tx * side * (ROAD_HALF - 1.05);
-      if (rng() < 0.3) continue;
+      const x = cx - tz * side * (ROAD_HALF - 1.02);
+      const z = cz + tx * side * (ROAD_HALF - 1.02);
+      if (rng() < 0.28) continue;
       if (Math.hypot(x - SPAWN.x, z - SPAWN.z) < SPAWN_RADIUS + 8) continue;
-      if (NODES.some((n) => Math.hypot(x - n.x, z - n.z) < PLAZA_RADIUS + 7.5)) continue;
+      if (NODES.some((n) => Math.hypot(x - n.x, z - n.z) < PLAZA_RADIUS + 8)) continue;
       if (SHARD_POSITIONS.some(([sx, sz]) => Math.hypot(x - sx, z - sz) < 3.4)) continue;
       if (cars.some((c) => Math.hypot(c.x - x, c.z - z) < 7)) continue;
       // Stay clear of junctions, where another street would run straight through the car.
       if (distanceToRoads(x, z) < ROAD_HALF - 1.4) continue;
-      cars.push({ x, z, yaw: Math.atan2(-tz, tx), paint: CAR_PAINT[Math.floor(rng() * CAR_PAINT.length)] });
+      // Parked nose-out as often as nose-in.
+      const flip = rng() > 0.5 ? Math.PI : 0;
+      cars.push({ x, z, yaw: Math.atan2(-tz, tx) + flip, paint: CAR_PAINT[Math.floor(rng() * CAR_PAINT.length)] });
     }
   }
   return cars;
 }
 
-export function createCity(shared: SharedUniforms): { mesh: THREE.InstancedMesh; colliders: Box2[]; circles: Circle[] } {
+export function layoutCity(): CityLayout {
   const rng = mulberry32(20261204);
-  const items: BoxItem[] = [];
+  const boxes: BoxItem[] = [];
+  const buildings: Building[] = [];
   const colliders: Box2[] = [];
   const circles: Circle[] = [];
   const m = new THREE.Matrix4();
@@ -521,7 +600,7 @@ export function createCity(shared: SharedUniforms): { mesh: THREE.InstancedMesh;
   ) => {
     q.setFromAxisAngle(up, yaw);
     m.compose(new THREE.Vector3(x, y, z), q, new THREE.Vector3(w, h, d));
-    items.push({ matrix: m.clone(), seed, kind, tint });
+    boxes.push({ matrix: m.clone(), seed, kind, tint });
   };
 
   const yard: Box2 = { minX: -57, maxX: -39.5, minZ: -53.5, maxZ: -39.5 };
@@ -532,8 +611,8 @@ export function createCity(shared: SharedUniforms): { mesh: THREE.InstancedMesh;
     for (let gz = -reach; gz <= reach; gz += step) {
       const x = gx + (rng() - 0.5) * 2.2;
       const z = gz + (rng() - 0.5) * 2.2;
-      let hx = 2.4 + rng() * 1.3;
-      let hz = 2.4 + rng() * 1.3;
+      let hx = 2.5 + rng() * 1.3;
+      let hz = 2.5 + rng() * 1.3;
       const hr = rng();
       const seed = rng();
       const base = WALL_TINTS[Math.floor(rng() * WALL_TINTS.length)];
@@ -543,12 +622,14 @@ export function createCity(shared: SharedUniforms): { mesh: THREE.InstancedMesh;
 
       if (Math.abs(x) > WORLD_LIMIT + 4 || Math.abs(z) > WORLD_LIMIT + 4) {
         // Past the edge of the simulated city nothing was ever rendered: only raw code stands there.
-        box(gx, 0, gz, 7.6, 13 + hr * 20, 7.6, 3, tint, seed);
+        // Kept low on the camera's side, so the camera never ends up inside one.
+        const tall = gz > WORLD_LIMIT ? 6 + hr * 4 : 10 + hr * 9;
+        box(gx, 0, gz, 7.6, tall, 7.6, 3, tint, seed);
         continue;
       }
 
       // How much room is there before a street, a plaza or a sign gets in the way?
-      let room = distanceToRoads(x, z) - (SIDEWALK_HALF + 0.4);
+      let room = distanceToRoads(x, z) - (SIDEWALK_HALF + 0.3);
       room = Math.min(room, Math.hypot(x - SPAWN.x, z - SPAWN.z) - (SPAWN_RADIUS + 4.4));
       for (const n of NODES) room = Math.min(room, Math.hypot(x - n.x, z - n.z) - (PLAZA_RADIUS + 1.4));
       for (const [bx, bz] of BILLBOARD_POSITIONS) {
@@ -560,21 +641,25 @@ export function createCity(shared: SharedUniforms): { mesh: THREE.InstancedMesh;
       const fit = Math.min(1, room / Math.hypot(hx, hz));
       hx *= fit;
       hz *= fit;
-      if (Math.min(hx, hz) < 1.5 || roll > 0.9) continue;
+      if (Math.min(hx, hz) < 1.7 || roll > 0.92) continue;
 
-      const h = Math.max(3, Math.min(3.5 + Math.pow(hr, 1.5) * 12, 4.5 + room * 1.5));
+      // Two to four storeys; the taller ones only where there is room around them.
+      const floors = Math.min(2 + Math.floor(Math.pow(hr, 1.2) * 3), room > 5 ? 4 : room > 2.5 ? 3 : 2);
+      const h = floors * FLOOR_HEIGHT + 0.7;
       box(x, 0, z, hx * 2, h, hz * 2, 0, tint, seed);
+      buildings.push({ x, z, hx, hz, h });
       colliders.push({ minX: x - hx, maxX: x + hx, minZ: z - hz, maxZ: z + hz });
 
-      // Rooftop clutter: air handlers, a water tank, an aerial with a warning light.
+      // Rooftop clutter: air handlers, a water tank, a stair head, an aerial with a warning light.
       const units = Math.floor(rng() * 3);
       for (let i = 0; i < units; i++) {
         box(x + (rng() - 0.5) * hx * 1.1, h, z + (rng() - 0.5) * hz * 1.1, 0.95, 0.5, 0.75, 1, [0.4, 0.43, 0.42]);
       }
-      if (rng() > 0.72) box(x + hx * 0.45, h, z - hz * 0.45, 1.15, 1.5, 1.15, 1, [0.36, 0.28, 0.2]);
-      if (rng() > 0.8 && h > 7) {
-        box(x - hx * 0.5, h, z - hz * 0.5, 0.07, 2.6, 0.07, 1, [0.3, 0.32, 0.31]);
-        box(x - hx * 0.5, h + 2.6, z - hz * 0.5, 0.17, 0.17, 0.17, 2, [1, 0.12, 0.1], 0.6 + rng() * 0.39);
+      if (rng() > 0.7) box(x + hx * 0.45, h, z - hz * 0.45, 1.15, 1.5, 1.15, 1, [0.36, 0.28, 0.2]);
+      if (rng() > 0.55 && Math.min(hx, hz) > 2.3) box(x - hx * 0.35, h, z + hz * 0.3, 1.5, 2.1, 1.9, 1, tint);
+      if (rng() > 0.8) {
+        box(x - hx * 0.5, h, z - hz * 0.5, 0.06, 2.6, 0.06, 1, [0.3, 0.32, 0.31]);
+        box(x - hx * 0.5, h + 2.6, z - hz * 0.5, 0.14, 0.14, 0.14, 2, [1, 0.12, 0.1], 0.6 + rng() * 0.39);
       }
     }
   }
@@ -584,9 +669,12 @@ export function createCity(shared: SharedUniforms): { mesh: THREE.InstancedMesh;
     const dx = lamp.hx - lamp.x;
     const dz = lamp.hz - lamp.z;
     const len = Math.hypot(dx, dz);
-    box(lamp.x, 0, lamp.z, 0.16, LAMP_HEIGHT, 0.16, 1, [0.26, 0.29, 0.28]);
-    box(lamp.x + dx / 2, LAMP_HEIGHT - 0.06, lamp.z + dz / 2, len + 0.2, 0.09, 0.09, 1, [0.26, 0.29, 0.28], 0, Math.atan2(-dz, dx));
-    box(lamp.hx, LAMP_HEIGHT - 0.2, lamp.hz, 0.62, 0.13, 0.34, 2, [0.86, 1, 0.9], 0, Math.atan2(-dz, dx));
+    const yaw = Math.atan2(-dz, dx);
+    box(lamp.x, 0, lamp.z, 0.14, LAMP_HEIGHT, 0.14, 1, [0.2, 0.23, 0.22]);
+    box(lamp.x, 0, lamp.z, 0.26, 0.5, 0.26, 1, [0.17, 0.2, 0.19]);
+    box(lamp.x + dx / 2, LAMP_HEIGHT - 0.06, lamp.z + dz / 2, len + 0.2, 0.08, 0.08, 1, [0.2, 0.23, 0.22], 0, yaw);
+    box(lamp.hx, LAMP_HEIGHT - 0.2, lamp.hz, 0.62, 0.12, 0.3, 1, [0.2, 0.23, 0.22], 0, yaw);
+    box(lamp.hx, LAMP_HEIGHT - 0.23, lamp.hz, 0.5, 0.04, 0.22, 2, [0.86, 1, 0.9], 0, yaw);
   }
 
   // Container yard beside Experience — logistics, stacked.
@@ -604,34 +692,17 @@ export function createCity(shared: SharedUniforms): { mesh: THREE.InstancedMesh;
     });
   }
 
-  // Parked cars: body, cabin, four wheels, tail lights left on.
-  for (const car of parkedCars()) {
-    const cos = Math.cos(car.yaw);
-    const sin = Math.sin(car.yaw);
-    // Local +x is the length of the car; offsets are rotated into the world by hand.
-    const at = (lx: number, lz: number): [number, number] => [car.x + lx * cos + lz * sin, car.z - lx * sin + lz * cos];
-    box(car.x, 0.3, car.z, 4.15, 0.68, 1.74, 1, car.paint, 0, car.yaw);
-    const [kx, kz] = at(-0.25, 0);
-    box(kx, 0.98, kz, 2.2, 0.56, 1.52, 1, [0.03, 0.045, 0.045], 0, car.yaw);
-    for (const [lx, lz] of [
-      [1.3, 0.8],
-      [1.3, -0.8],
-      [-1.3, 0.8],
-      [-1.3, -0.8],
-    ]) {
-      const [wx, wz] = at(lx, lz);
-      box(wx, 0, wz, 0.66, 0.66, 0.24, 1, [0.02, 0.02, 0.02], 0, car.yaw);
-    }
-    for (const lz of [0.62, -0.62]) {
-      const [tx, tz] = at(-2.09, lz);
-      box(tx, 0.62, tz, 0.05, 0.14, 0.34, 2, [0.42, 0.02, 0.02], 0, car.yaw);
-    }
-    for (const lx of [1.05, -1.05]) {
-      const [px, pz] = at(lx, 0);
-      circles.push({ x: px, z: pz, r: 1.02 });
-    }
+  const cars = parkedCars();
+  for (const car of cars) {
+    // Two circles along its length stand in for the car: good enough to walk around and to hide behind.
+    for (const lx of [1.12, -1.12]) circles.push({ x: car.x + lx * Math.cos(car.yaw), z: car.z - lx * Math.sin(car.yaw), r: 1 });
   }
 
+  return { buildings, boxes, cars, colliders, circles };
+}
+
+export function createCity(shared: SharedUniforms, layout: CityLayout): THREE.InstancedMesh {
+  const items = layout.boxes;
   const geometry = new THREE.BoxGeometry(1, 1, 1);
   geometry.translate(0, 0.5, 0);
   const seeds = new Float32Array(items.length);
@@ -649,12 +720,172 @@ export function createCity(shared: SharedUniforms): { mesh: THREE.InstancedMesh;
   geometry.setAttribute('aTint', new THREE.InstancedBufferAttribute(tintArray, 3));
   mesh.instanceMatrix.needsUpdate = true;
   mesh.frustumCulled = false;
-  return { mesh, colliders, circles };
+  return mesh;
+}
+
+/* ------------------------------------------------------------------ */
+/* Parked cars                                                         */
+/* ------------------------------------------------------------------ */
+
+/** A saloon car: the side profile, wheel arches included, extruded to width with rounded edges. */
+function carBodyGeometry(): THREE.BufferGeometry {
+  const profile = new THREE.Shape();
+  profile.moveTo(-2.18, 0.34);
+  profile.lineTo(-2.2, 0.62);
+  profile.quadraticCurveTo(-2.2, 0.86, -1.98, 0.9); // tail
+  profile.lineTo(-1.42, 0.95); // boot lid
+  profile.quadraticCurveTo(-1.18, 0.98, -0.98, 1.2); // rear screen
+  profile.quadraticCurveTo(-0.8, 1.4, -0.5, 1.42);
+  profile.lineTo(0.28, 1.42); // roof
+  profile.quadraticCurveTo(0.56, 1.4, 0.82, 1.14); // windscreen
+  profile.quadraticCurveTo(0.98, 0.98, 1.2, 0.94);
+  profile.lineTo(1.9, 0.84); // bonnet
+  profile.quadraticCurveTo(2.2, 0.8, 2.2, 0.58); // nose
+  profile.lineTo(2.16, 0.34);
+  // Underside, with an arch over each wheel.
+  profile.lineTo(1.78, 0.34);
+  profile.absarc(1.36, 0.34, 0.42, 0, Math.PI, false);
+  profile.lineTo(-0.94, 0.34);
+  profile.absarc(-1.36, 0.34, 0.42, 0, Math.PI, false);
+  profile.lineTo(-2.18, 0.34);
+  const width = 1.74;
+  const geometry = new THREE.ExtrudeGeometry(profile, {
+    depth: width - 0.16,
+    bevelEnabled: true,
+    bevelThickness: 0.08,
+    bevelSize: 0.07,
+    bevelSegments: 3,
+    curveSegments: 10,
+  });
+  geometry.translate(0, 0, -(width - 0.16) / 2);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+/**
+ * Makes a lit standard material follow the code/real front like the rest of the city,
+ * and exposes the surface's object-space position and normal to a custom colouring block.
+ */
+function patchForCity(material: THREE.MeshStandardMaterial, shared: SharedUniforms, key: string, colouring: string): void {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uRealR = shared.uRealR;
+    shader.uniforms.uWaveCenter = shared.uWaveCenter;
+    shader.uniforms.uColA = shared.uColA;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vObj;\nvarying vec3 vObjN;\nvarying vec3 vWorldP;')
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vObj = position;
+        vObjN = normal;
+        #ifdef USE_INSTANCING
+          vWorldP = (modelMatrix * instanceMatrix * vec4(position, 1.0)).xyz;
+        #else
+          vWorldP = (modelMatrix * vec4(position, 1.0)).xyz;
+        #endif`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying vec3 vObj;\nvarying vec3 vObjN;\nvarying vec3 vWorldP;\nuniform float uRealR;\nuniform vec3 uWaveCenter;\nuniform vec3 uColA;\nfloat gGlass;\nfloat gLamp;',
+      )
+      .replace('#include <color_fragment>', `#include <color_fragment>\n${colouring}`)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.06, gGlass);')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(0.55, 0.02, 0.02) * gLamp;')
+      .replace(
+        '#include <dithering_fragment>',
+        `#include <dithering_fragment>
+        float codeAmt = smoothstep(uRealR - 1.6, uRealR + 1.6, distance(vWorldP.xz, uWaveCenter.xz));
+        float wireY = 1.0 - smoothstep(0.0, 0.03, abs(fract(vObj.y * 5.0) - 0.5) - 0.44);
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, uColA * (0.05 + 0.35 * wireY), codeAmt);`,
+      );
+  };
+  material.customProgramCacheKey = () => key;
+}
+
+export function createCars(shared: SharedUniforms, layout: CityLayout): THREE.Group {
+  const group = new THREE.Group();
+  const cars = layout.cars;
+  if (cars.length === 0) return group;
+
+  const paint = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.34, metalness: 0.55, clearcoat: 1, clearcoatRoughness: 0.12 });
+  patchForCity(
+    paint,
+    shared,
+    'matrix-car-body',
+    /* glsl */ `{
+      // Glass: the band between the waistline and the roof, minus the pillars.
+      float band = smoothstep(1.0, 1.03, vObj.y) * (1.0 - smoothstep(1.35, 1.38, vObj.y));
+      float side = step(0.6, abs(vObjN.z)) * step(-1.02, vObj.x) * step(vObj.x, 0.78);
+      float pillar = 1.0 - smoothstep(0.035, 0.05, abs(vObj.x + 0.14));
+      float screens = step(abs(vObjN.z), 0.5) * step(0.25, abs(vObjN.x)) * step(0.2, vObjN.y) * step(abs(vObj.z), 0.74);
+      gGlass = band * max(side * (1.0 - pillar), screens);
+      // Tail lamps, left on.
+      gLamp = step(vObj.x, -2.1) * smoothstep(0.6, 0.63, vObj.y) * (1.0 - smoothstep(0.8, 0.83, vObj.y)) * step(0.42, abs(vObj.z));
+      // Head lamps: clear lenses.
+      float head = step(2.08, vObj.x) * smoothstep(0.58, 0.61, vObj.y) * (1.0 - smoothstep(0.76, 0.79, vObj.y)) * step(0.4, abs(vObj.z));
+      // Bumpers and sills in dark plastic.
+      float trim = 1.0 - smoothstep(0.43, 0.46, vObj.y);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.012), trim);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.008, 0.014, 0.012), gGlass);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.5, 0.52, 0.5), head);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.25, 0.01, 0.01), gLamp);
+    }`,
+  );
+  const body = new THREE.InstancedMesh(carBodyGeometry(), paint, cars.length);
+
+  const tyre = new THREE.MeshStandardMaterial({ color: 0x050505, roughness: 0.85, metalness: 0 });
+  patchForCity(
+    tyre,
+    shared,
+    'matrix-car-wheel',
+    /* glsl */ `{
+      // Alloy in the middle of the tyre.
+      float hub = 1.0 - smoothstep(0.2, 0.22, length(vObj.xz));
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.32, 0.34, 0.34), hub * step(0.5, abs(vObjN.y)));
+      gGlass = 0.0;
+      gLamp = 0.0;
+    }`,
+  );
+  const wheelGeo = new THREE.CylinderGeometry(0.34, 0.34, 0.22, 20);
+  const wheels = new THREE.InstancedMesh(wheelGeo, tyre, cars.length * 4);
+
+  const dummy = new THREE.Object3D();
+  const color = new THREE.Color();
+  cars.forEach((car, i) => {
+    dummy.position.set(car.x, 0, car.z);
+    dummy.rotation.set(0, car.yaw, 0);
+    dummy.scale.setScalar(1);
+    dummy.updateMatrix();
+    body.setMatrixAt(i, dummy.matrix);
+    body.setColorAt(i, color.setRGB(car.paint[0], car.paint[1], car.paint[2]));
+    const cos = Math.cos(car.yaw);
+    const sin = Math.sin(car.yaw);
+    [
+      [1.36, 0.78],
+      [1.36, -0.78],
+      [-1.36, 0.78],
+      [-1.36, -0.78],
+    ].forEach(([lx, lz], k) => {
+      dummy.position.set(car.x + lx * cos + lz * sin, 0.34, car.z - lx * sin + lz * cos);
+      // The cylinder's axis is y; lay it across the car.
+      dummy.rotation.set(Math.PI / 2, car.yaw, 0, 'YXZ');
+      dummy.updateMatrix();
+      wheels.setMatrixAt(i * 4 + k, dummy.matrix);
+    });
+  });
+  body.instanceMatrix.needsUpdate = true;
+  wheels.instanceMatrix.needsUpdate = true;
+  if (body.instanceColor) body.instanceColor.needsUpdate = true;
+  body.frustumCulled = false;
+  wheels.frustumCulled = false;
+  group.add(body, wheels);
+  return group;
 }
 
 export function createLampCones(shared: SharedUniforms): THREE.InstancedMesh {
   const height = LAMP_HEIGHT - 0.25;
-  const geometry = new THREE.ConeGeometry(3.1, height, 20, 1, true);
+  const geometry = new THREE.ConeGeometry(3.6, height, 24, 1, true);
   const mesh = new THREE.InstancedMesh(geometry, createLampConeMaterial(shared), LAMPS.length);
   const m = new THREE.Matrix4();
   LAMPS.forEach((lamp, i) => {
@@ -762,12 +993,12 @@ export function createBillboards(core: CoreSign[], fontFamily: string): { group:
     const board = new THREE.Group();
     board.position.set(x, 0, z);
     for (const px of [-width / 2 + 0.9, width / 2 - 0.9]) {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.16, 3.4, 8), steel);
-      post.position.set(px, 1.7, 0);
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 3.1, 8), steel);
+      post.position.set(px, 1.55, 0);
       board.add(post);
     }
     const panel = new THREE.Group();
-    panel.position.set(0, 3.2 + height / 2, 0);
+    panel.position.set(0, 2.9 + height / 2, 0);
     panel.rotation.x = -0.42; // leaning back, towards the camera
     const frame = new THREE.Mesh(new THREE.BoxGeometry(width + 0.3, height + 0.3, 0.22), steel);
     frame.position.z = -0.13;
@@ -836,7 +1067,7 @@ function ring(inner: number, outer: number, color: THREE.Color, opacity = 1): TH
   );
 }
 
-export function createLabel(text: string, color: string, fontFamily: string, width = 10): THREE.Sprite {
+export function createLabel(text: string, color: string, fontFamily: string, width = 6.6): THREE.Sprite {
   const canvas = document.createElement('canvas');
   canvas.width = 1024;
   canvas.height = 160;
@@ -879,7 +1110,7 @@ const LABEL_HEIGHT: Record<NodeId, number> = {
   projects: 8.2,
   skills: 7.8,
   github: 7.4,
-  contact: 8.6,
+  contact: 6.2,
   cv: 9.8,
 };
 
@@ -1117,10 +1348,11 @@ function buildContact(color: THREE.Color, _shared: SharedUniforms, g: THREE.Grou
     depthWrite: false,
     side: THREE.DoubleSide,
   });
-  const w = 1.7;
-  const h = 3.3;
+  // Human scale: the landmark group is drawn at 1.2×, so this comes out a little over two metres tall.
+  const w = 0.92;
+  const h = 2.02;
 
-  const plinth = new THREE.Mesh(new THREE.BoxGeometry(w + 0.5, 0.16, w + 0.5), steel);
+  const plinth = new THREE.Mesh(new THREE.BoxGeometry(w + 0.3, 0.16, w + 0.3), steel);
   plinth.position.y = 0.08;
   g.add(plinth);
   for (const [x, z] of [
@@ -1129,23 +1361,23 @@ function buildContact(color: THREE.Color, _shared: SharedUniforms, g: THREE.Grou
     [-1, 1],
     [1, 1],
   ]) {
-    const post = new THREE.Mesh(new THREE.BoxGeometry(0.11, h, 0.11), steel);
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.07, h, 0.07), steel);
     post.position.set((x * w) / 2, h / 2 + 0.16, (z * w) / 2);
     g.add(post);
   }
-  for (const y of [0.9, h + 0.1]) {
-    const band = new THREE.Mesh(new THREE.BoxGeometry(w + 0.12, 0.12, w + 0.12), steel);
+  for (const y of [0.62, h + 0.1]) {
+    const band = new THREE.Mesh(new THREE.BoxGeometry(w + 0.1, 0.08, w + 0.1), steel);
     band.position.y = y;
     g.add(band);
   }
-  const panes = new THREE.Mesh(new THREE.BoxGeometry(w, h - 0.9, w), glass);
-  panes.position.y = 0.95 + (h - 0.9) / 2;
+  const panes = new THREE.Mesh(new THREE.BoxGeometry(w, h - 0.62, w), glass);
+  panes.position.y = 0.66 + (h - 0.62) / 2;
   g.add(panes);
-  const kick = new THREE.Mesh(new THREE.BoxGeometry(w, 0.75, w), steel);
-  kick.position.y = 0.53;
+  const kick = new THREE.Mesh(new THREE.BoxGeometry(w, 0.5, w), steel);
+  kick.position.y = 0.4;
   g.add(kick);
-  const roof = new THREE.Mesh(new THREE.BoxGeometry(w + 0.3, 0.3, w + 0.3), steel);
-  roof.position.y = h + 0.3;
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(w + 0.18, 0.2, w + 0.18), steel);
+  roof.position.y = h + 0.24;
   g.add(roof);
 
   // Lit sign band under the roof.
@@ -1163,35 +1395,35 @@ function buildContact(color: THREE.Color, _shared: SharedUniforms, g: THREE.Grou
   const signTexture = new THREE.CanvasTexture(signCanvas);
   signTexture.colorSpace = THREE.SRGBColorSpace;
   for (let i = 0; i < 4; i++) {
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(w, 0.32), new THREE.MeshBasicMaterial({ map: signTexture }));
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(w, 0.2), new THREE.MeshBasicMaterial({ map: signTexture }));
     const a = (i * Math.PI) / 2;
-    sign.position.set(Math.sin(a) * (w / 2 + 0.08), h - 0.14, Math.cos(a) * (w / 2 + 0.08));
+    sign.position.set(Math.sin(a) * (w / 2 + 0.05), h - 0.06, Math.cos(a) * (w / 2 + 0.05));
     sign.rotation.y = a;
     g.add(sign);
   }
 
   // Inside: a strip light, the phone and its handset.
-  const tube = new THREE.Mesh(new THREE.BoxGeometry(w * 0.7, 0.06, 0.2), glow(new THREE.Color('#e8fff0')));
-  tube.position.y = h - 0.05;
+  const tube = new THREE.Mesh(new THREE.BoxGeometry(w * 0.7, 0.04, 0.12), glow(new THREE.Color('#e8fff0')));
+  tube.position.y = h - 0.04;
   g.add(tube);
-  const interior = new THREE.PointLight(0xd8ffe6, 9, 7, 2);
-  interior.position.y = h - 0.5;
+  const interior = new THREE.PointLight(0xd8ffe6, 6, 6, 2);
+  interior.position.y = h - 0.4;
   g.add(interior);
-  const phone = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.8, 0.22), new THREE.MeshStandardMaterial({ color: 0x080a09, roughness: 0.4, metalness: 0.5 }));
-  phone.position.set(0, 1.85, -w / 2 + 0.2);
+  const phone = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.44, 0.14), new THREE.MeshStandardMaterial({ color: 0x080a09, roughness: 0.4, metalness: 0.5 }));
+  phone.position.set(0, 1.22, -w / 2 + 0.12);
   g.add(phone);
-  const handset = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.62, 0.13), new THREE.MeshStandardMaterial({ color: 0x050505, roughness: 0.3 }));
-  handset.position.set(-0.36, 1.9, -w / 2 + 0.28);
+  const handset = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.3, 0.07), new THREE.MeshStandardMaterial({ color: 0x050505, roughness: 0.3 }));
+  handset.position.set(-0.2, 1.25, -w / 2 + 0.17);
   g.add(handset);
-  const ringLamp = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10), glow(color));
-  ringLamp.position.y = h + 0.6;
+  const ringLamp = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 10), glow(color));
+  ringLamp.position.y = h + 0.45;
   g.add(ringLamp);
 
   // The ring, made visible.
   const waves: THREE.Mesh[] = [];
   for (let i = 0; i < 3; i++) {
-    const wave = ring(0.93, 1, color, 1);
-    wave.position.y = h + 0.6;
+    const wave = ring(0.95, 1, color, 1);
+    wave.position.y = h + 0.45;
     g.add(wave);
     waves.push(wave);
   }
@@ -1202,7 +1434,7 @@ function buildContact(color: THREE.Color, _shared: SharedUniforms, g: THREE.Grou
     const ringing = cycle < 0.7 || (cycle > 1 && cycle < 1.7);
     waves.forEach((wave, i) => {
       const t = (time * 0.6 + i / waves.length) % 1;
-      const s = 0.4 + t * 2.3;
+      const s = 0.3 + t * 2.4;
       wave.scale.set(s, 1, s);
       (wave.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.7;
     });
@@ -1389,9 +1621,9 @@ export function createShards(alreadyTaken: number[]): Shards {
   const dummy = new THREE.Object3D();
   const update = (time: number) => {
     SHARD_POSITIONS.forEach(([x, z], i) => {
-      dummy.position.set(x, 1.15 + Math.sin(time * 2.2 + i) * 0.22, z);
+      dummy.position.set(x, 1 + Math.sin(time * 2.2 + i) * 0.14, z);
       dummy.rotation.set(0, time * 1.8 + i, 0);
-      dummy.scale.set(taken[i] ? 0 : 0.8, taken[i] ? 0 : 1.25, taken[i] ? 0 : 0.8);
+      dummy.scale.set(taken[i] ? 0 : 0.5, taken[i] ? 0 : 0.8, taken[i] ? 0 : 0.5);
       dummy.updateMatrix();
       mesh.setMatrixAt(i, dummy.matrix);
     });

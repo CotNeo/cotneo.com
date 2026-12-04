@@ -294,7 +294,7 @@ export const SHARD_POSITIONS: Pt[] = (() => {
 })();
 
 /** Billboards carrying the core stack, placed in the wedges between the streets around the spawn. */
-export const BILLBOARD_SIZE = { width: 8, height: 3.5 };
+export const BILLBOARD_SIZE = { width: 6.4, height: 2.8 };
 export const BILLBOARD_POSITIONS: Pt[] = [
   [-17.5, -5.6],
   [17.5, -5.6],
