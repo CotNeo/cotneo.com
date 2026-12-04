@@ -267,7 +267,7 @@ export class AgentSystem {
   private damage(agent: Agent, amount: number, stun: number, knockX: number, knockZ: number): void {
     agent.hp -= amount;
     agent.stun = Math.max(agent.stun, stun);
-    agent.hurt = 0.16;
+    agent.hurt = 0.1;
     agent.aim = 0;
     agent.windup = 0;
     agent.burst = 0;
@@ -307,7 +307,8 @@ export class AgentSystem {
   /* ------------------------------------------------------------------ */
 
   private tint(agent: Agent): void {
-    if (agent.hurt > 0) agent.body.setGlow(0xffffff, 0.8);
+    // A hit shows as a flinch and sparks, not a glow: just enough lift to read at a glance.
+    if (agent.hurt > 0) agent.body.setGlow(0xbfffd6, 0.14);
     else if (this.codeView) agent.body.setGlow(0xff2424, 0.75);
     else agent.body.setGlow(0x000000, 0);
   }
