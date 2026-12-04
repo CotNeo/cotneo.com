@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import Link from 'next/link';
-import { projects, site, skillGroups } from '@/data/profile';
+import { coreStack, projects, site, skillGroups } from '@/data/profile';
 import { NODES, NODE_BY_ID, SHARD_POSITIONS, type NodeId } from '@/game/config';
 import { MatrixWorld } from '@/game/engine';
 import { GameAudio } from '@/game/audio';
@@ -57,6 +57,7 @@ const MatrixGame = () => {
   const mutedRef = useRef(false);
   const panelRef = useRef<NodeId | null>(null);
   const finalePending = useRef(false);
+  const enteredRef = useRef(false);
   const toastTimer = useRef(0);
 
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -70,10 +71,11 @@ const MatrixGame = () => {
   const [warping, setWarping] = useState(false);
   const [finale, setFinale] = useState(false);
   const [showHelp, setShowHelp] = useState(true);
+  const [codeView, setCodeView] = useState(true);
   const [compact, setCompact] = useState(false);
   const [objective, setObjective] = useState<{ id: NodeId; distance: number; arrow: string } | null>(null);
 
-  const say = useCallback((text: string, color = '#2dd4bf') => {
+  const say = useCallback((text: string, color = '#3dff8b') => {
     setToast({ text, color });
     window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 2600);
@@ -150,14 +152,27 @@ const MatrixGame = () => {
     persist();
   }, [persist]);
 
+  /** Flip between the rain-soaked city and the code it is made of. */
+  const setView = useCallback((code: boolean) => {
+    const world = worldRef.current;
+    if (!world || world.codeView === code) return;
+    world.setCodeView(code);
+    setCodeView(code);
+    audioRef.current?.shift(!code);
+    audioRef.current?.setReal(!code);
+  }, []);
+
   const enter = useCallback(() => {
-    if (!worldRef.current) return;
+    if (!worldRef.current || enteredRef.current) return;
+    enteredRef.current = true;
     audioRef.current?.start();
     audioRef.current?.setMuted(mutedRef.current);
     worldRef.current.enter();
     setPhase('play');
-    window.setTimeout(() => setShowHelp(false), 16000);
-  }, []);
+    // The city resolves out of the code a moment after the camera starts to fall.
+    window.setTimeout(() => setView(false), 700);
+    window.setTimeout(() => setShowHelp(false), 18000);
+  }, [setView]);
 
   // Keep the engine callbacks pointing at the latest handlers without rebuilding the world.
   const handlers = useRef({ openPanel, say, persist });
@@ -186,6 +201,7 @@ const MatrixGame = () => {
           if (id) audio.near();
         },
         onAccess: (id) => handlers.current.openPanel(id),
+        onThunder: () => audio.thunder(),
         onShard: (collected, total) => {
           setShardCount(collected);
           audio.shard(collected);
@@ -202,6 +218,7 @@ const MatrixGame = () => {
         shards: save.shards,
         projectCount: projects.length,
         skillLevels: skillGroups.map((group) => group.skills.filter((skill) => skill.level === 'Production').length),
+        core: coreStack,
         quality: quality === null ? undefined : Number(quality),
       },
     )
@@ -256,12 +273,13 @@ const MatrixGame = () => {
         return;
       }
       if (e.code === 'KeyM') toggleMute();
+      if (e.code === 'KeyV' && worldRef.current) setView(!worldRef.current.codeView);
       const digit = /^Digit([1-7])$/.exec(e.code);
       if (digit) warp(NODES[Number(digit[1]) - 1].id);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [closePanel, enter, phase, status, toggleMute, warp]);
+  }, [closePanel, enter, phase, setView, status, toggleMute, warp]);
 
   // "Next node" pointer in the HUD.
   useEffect(() => {
@@ -358,6 +376,17 @@ const MatrixGame = () => {
               </p>
             </div>
 
+            <div className="mt-5">
+              <p className="font-mono text-[10.5px] uppercase tracking-[0.22em] text-mist">core stack</p>
+              <ul className="mx-core mt-2">
+                {coreStack.map((skill) => (
+                  <li key={skill.name} title={skill.detail}>
+                    {skill.name}
+                  </li>
+                ))}
+              </ul>
+            </div>
+
             <div className="mt-6 flex flex-wrap items-center gap-3">
               <button type="button" className="mx-primary" onClick={enter} disabled={status !== 'ready'} autoFocus>
                 <span aria-hidden>▶</span> Jack in
@@ -424,6 +453,12 @@ const MatrixGame = () => {
                 </dt>
                 <dd>jump straight to a section</dd>
               </div>
+              <div>
+                <dt>
+                  <kbd>V</kbd>
+                </dt>
+                <dd>see the code the city is made of</dd>
+              </div>
             </dl>
             {visited.length > 0 && (
               <p className="mt-4 font-mono text-[11px] text-mist">
@@ -472,6 +507,18 @@ const MatrixGame = () => {
                     ♪{' '}
                   </span>
                   {muted ? 'off' : 'on'}
+                </button>
+                <button
+                  type="button"
+                  className={`mx-ghost${codeView ? ' is-on' : ''}`}
+                  onClick={() => setView(!codeView)}
+                  aria-pressed={codeView}
+                  title="See the code the city is made of (V)"
+                >
+                  <span className="hidden sm:inline">code view</span>
+                  <span className="sm:hidden" aria-hidden>
+                    {'</>'}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -548,6 +595,12 @@ const MatrixGame = () => {
                   <kbd>1–7</kbd>
                 </dt>
                 <dd>jump to section</dd>
+              </div>
+              <div>
+                <dt>
+                  <kbd>V</kbd>
+                </dt>
+                <dd>code view</dd>
               </div>
             </dl>
           )}

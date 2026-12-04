@@ -44,53 +44,26 @@ no WebGL. First Load JS ≈ 171 kB.
 ## /matrix — the playable CV
 
 [cotneo.com/matrix](https://www.cotneo.com/matrix) is the same portfolio as a small
-three.js game: a near top-down map of a city made of code, with one landmark per site
+three.js game: a rain-soaked city at night, seen from above, with one landmark per site
 section (About, Experience, Projects, Skills, GitHub, Contact, CV). Walk onto a
 landmark's glowing pad — or pick it from the top bar — and that section opens in a side
 panel.
 
+- **Two looks, one world**: every surface can be drawn as the real city (wet asphalt,
+  lit windows, street lamps, rain) or as the code underneath it (green glyphs on black).
+  The game boots as code; "jacking in" lets reality spread out from the player, and `V`
+  flips between the two at any time.
+- **Core stack up front**: `coreStack` in `src/data/profile.ts` is written on the
+  billboards around the spawn plaza, painted in a ring on the road, and leads the About
+  and Skills panels.
 - **One source of truth**: every panel renders from `src/data/profile.ts`, and the GitHub
   node calls the same `/api/github/stats` route as the classic site.
 - **Isolated bundle**: three.js is loaded with `next/dynamic` on `/matrix` only, so the
   main page stays WebGL-free.
 - **No assets**: the city, the avatar and the sound are all procedural (instanced
-  geometry, GLSL "code rain", Web Audio).
+  geometry, GLSL, canvas-drawn road and sign textures, Web Audio rain and thunder).
 - **Controls**: WASD / arrows, Shift to sprint, E to open a node, click or tap to walk,
-  1–7 to jump to a section; on touch screens an on-screen stick appears.
+  1–7 to jump to a section, V for code view; on touch screens an on-screen stick appears.
 - **Adaptive quality**: bloom and pixel ratio step down automatically when the frame rate
   drops; `?q=0…3` forces a tier.
 - Progress (visited nodes, collected shards, sound) is kept in `localStorage`.
-
-The `docs/` folder contains career content sources (CV, LinkedIn, GitHub README,
-case-study drafts, SEO notes) that this site's content is derived from.
-
-## Getting started
-
-```bash
-npm install
-npm run dev
-```
-
-Create a `.env.local` with:
-
-```env
-OPENAI_API_KEY=...            # chatbot (works with fallbacks if unset)
-KV_REST_API_URL=...           # Vercel KV (optional; disables rate limiting if unset)
-KV_REST_API_TOKEN=...
-GITHUB_TOKEN=...              # raises GitHub API limit from 60 to 5000 req/h
-```
-
-## Deployment
-
-Deployed on Vercel; pushes to `main` deploy automatically. Set the environment
-variables above in the Vercel dashboard.
-
-## Contact
-
-- Website: [cotneo.com](https://cotneo.com)
-- GitHub: [@CotNeo](https://github.com/CotNeo)
-- LinkedIn: [furkanaliakar](https://linkedin.com/in/furkanaliakar)
-
-## License
-
-MIT

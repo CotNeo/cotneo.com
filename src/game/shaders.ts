@@ -1,9 +1,14 @@
 import * as THREE from 'three';
 
 /**
- * Glyph atlas + the "code rain" GLSL shared by the ground and the towers.
- * The atlas is drawn once on a 2D canvas (8×8 cells, mirrored half-width
- * katakana, digits and a few symbols) and sampled per cell in the shader.
+ * Every surface in /matrix has two looks:
+ *
+ *  - REAL: a rain-soaked city at night — asphalt, lit windows, street lamps.
+ *  - CODE: what it is made of — green glyphs streaming over black.
+ *
+ * A circular front (uRealR, centred on uWaveCenter) separates the two: inside
+ * the radius the world is real, outside it is code. Animating that radius is
+ * the "jack in" moment and the code-view toggle.
  */
 
 const GLYPHS = 'ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜ0123456789Z:.=*+-<>¦';
@@ -41,14 +46,48 @@ export function createGlyphAtlas(): THREE.CanvasTexture {
   return texture;
 }
 
-const RAIN_GLSL = /* glsl */ `
+const COMMON_GLSL = /* glsl */ `
 uniform sampler2D uGlyphs;
 uniform float uTime;
+uniform float uRealR;
+uniform float uFlash;
+uniform vec3 uWaveCenter;
+uniform vec3 uPlayer;
+uniform vec3 uColA;
+uniform vec3 uColB;
+uniform vec3 uFogColor;
+uniform float uFogNear;
+uniform float uFogFar;
 
 float hash21(vec2 p) {
   p = fract(p * vec2(234.34, 435.345));
   p += dot(p, p + 34.23);
   return fract(p.x * p.y);
+}
+
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = hash21(i);
+  float b = hash21(i + vec2(1.0, 0.0));
+  float c = hash21(i + vec2(0.0, 1.0));
+  float d = hash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbm(vec2 p) {
+  return vnoise(p) * 0.6 + vnoise(p * 2.3 + 11.0) * 0.3 + vnoise(p * 5.1 + 27.0) * 0.1;
+}
+
+// 0 inside the real world, 1 where only the code is left.
+float codeAmount(vec3 w) {
+  return smoothstep(uRealR - 1.6, uRealR + 1.6, distance(w.xz, uWaveCenter.xz));
+}
+
+// Bright seam along the front between the two looks.
+float waveEdge(vec3 w) {
+  return exp(-abs(distance(w.xz, uWaveCenter.xz) - uRealR) * 0.85);
 }
 
 // uv is in glyph cells. Returns x: trail intensity, y: head-of-stream intensity.
@@ -70,12 +109,21 @@ vec2 codeRain(vec2 uv, float seed, float flow) {
   float g = textureGrad(uGlyphs, guv, dx / 8.0, dy / 8.0).r;
   return vec2(g * trail, g * head);
 }
+
+// Night ambient, with the occasional lightning flash folded in.
+vec3 ambientLight() {
+  return vec3(0.085, 0.125, 0.1) * (1.0 + uFlash * 7.0);
+}
 `;
 
 export interface SharedUniforms {
   uTime: THREE.IUniform<number>;
   uGlyphs: THREE.IUniform<THREE.Texture>;
   uPlayer: THREE.IUniform<THREE.Vector3>;
+  uWaveCenter: THREE.IUniform<THREE.Vector3>;
+  /** Radius of the real world around uWaveCenter; negative means "all code". */
+  uRealR: THREE.IUniform<number>;
+  uFlash: THREE.IUniform<number>;
   uColA: THREE.IUniform<THREE.Color>;
   uColB: THREE.IUniform<THREE.Color>;
   uFogColor: THREE.IUniform<THREE.Color>;
@@ -83,11 +131,21 @@ export interface SharedUniforms {
   uFogFar: THREE.IUniform<number>;
 }
 
-export function createGroundMaterial(shared: SharedUniforms, roads: THREE.Texture, extent: number): THREE.ShaderMaterial {
+/* ------------------------------------------------------------------ */
+/* Ground                                                              */
+/* ------------------------------------------------------------------ */
+
+export function createGroundMaterial(
+  shared: SharedUniforms,
+  textures: { city: THREE.Texture; light: THREE.Texture; traces: THREE.Texture },
+  extent: number,
+): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       ...shared,
-      uRoads: { value: roads },
+      uCity: { value: textures.city },
+      uLight: { value: textures.light },
+      uTraces: { value: textures.traces },
       uExtent: { value: extent },
     },
     vertexShader: /* glsl */ `
@@ -99,48 +157,66 @@ export function createGroundMaterial(shared: SharedUniforms, roads: THREE.Textur
       }
     `,
     fragmentShader: /* glsl */ `
-      ${RAIN_GLSL}
-      uniform sampler2D uRoads;
+      ${COMMON_GLSL}
+      uniform sampler2D uCity;
+      uniform sampler2D uLight;
+      uniform sampler2D uTraces;
       uniform float uExtent;
-      uniform vec3 uPlayer;
-      uniform vec3 uColA;
-      uniform vec3 uColB;
-      uniform vec3 uFogColor;
-      uniform float uFogNear;
-      uniform float uFogFar;
       varying vec3 vWorld;
+
+      vec3 groundReal(vec2 p, vec2 ruv, float inside) {
+        vec3 albedo = mix(vec3(0.05, 0.055, 0.052), texture2D(uCity, ruv).rgb, inside);
+        vec3 light = texture2D(uLight, ruv).rgb * inside;
+
+        float grain = 0.8 + 0.4 * vnoise(p * 7.0);
+        float patches = fbm(p * 0.17);
+        float puddle = smoothstep(0.5, 0.64, fbm(p * 0.13 + 13.7));
+
+        vec3 lit = albedo * (ambientLight() + light * 1.15) * mix(0.78, 1.18, patches) * grain;
+
+        // Rain rings on the wet ground.
+        vec2 g = p * 1.5;
+        vec2 id = floor(g);
+        vec2 f = fract(g) - 0.5;
+        float h = hash21(id);
+        float t = fract(uTime * (0.8 + h) + h * 7.0);
+        vec2 jitter = (vec2(hash21(id + 3.1), hash21(id + 7.7)) - 0.5) * 0.5;
+        float ripple = (1.0 - t) * smoothstep(0.04, 0.0, abs(length(f - jitter) - t * 0.42));
+
+        // Wet asphalt mirrors whatever light is above it; puddles do it properly.
+        vec3 mirror = light * 0.55 + vec3(0.008, 0.02, 0.014) * (1.0 + uFlash * 10.0);
+        lit = mix(lit, lit * 0.35 + mirror, puddle * 0.75);
+        lit += mirror * 0.1 * (1.0 - puddle);
+        lit += (light * 0.45 + vec3(0.015, 0.035, 0.025)) * ripple * (0.15 + puddle * 0.85);
+        return lit;
+      }
+
+      vec3 groundCode(vec2 p, vec2 ruv, float inside) {
+        vec3 col = vec3(0.002, 0.012, 0.006);
+        vec3 road = texture2D(uTraces, ruv).rgb * inside;
+        float mask = clamp(max(road.r, max(road.g, road.b)) * 3.0, 0.0, 1.0);
+        vec2 uv = vec2(p.x, -p.y) * 1.15;
+        vec2 r = codeRain(uv, 3.0, 0.4);
+        col += (uColA * r.x * 0.2 + uColB * r.y * 0.3) * (1.0 - mask * 0.85);
+        vec2 gr = abs(fract(p / 6.0 - 0.5) - 0.5) * 6.0;
+        float gw = max(fwidth(p.x), fwidth(p.y));
+        float line = 1.0 - smoothstep(0.02 + gw * 0.5, 0.05 + gw * 1.5, min(gr.x, gr.y));
+        col += uColA * line * 0.06 * (1.0 - mask);
+        col += road * (0.88 + 0.12 * sin(uTime * 2.2 + (p.x + p.y) * 0.45));
+        return col;
+      }
 
       void main() {
         vec2 p = vWorld.xz;
-        vec3 col = vec3(0.003, 0.016, 0.013);
-
         vec2 ruv = p / (2.0 * uExtent) + 0.5;
-        vec3 road = vec3(0.0);
-        if (ruv.x > 0.0 && ruv.x < 1.0 && ruv.y > 0.0 && ruv.y < 1.0) {
-          road = texture2D(uRoads, ruv).rgb;
-        }
-        float mask = clamp(max(road.r, max(road.g, road.b)) * 3.0, 0.0, 1.0);
+        float inside = step(0.0, ruv.x) * step(ruv.x, 1.0) * step(0.0, ruv.y) * step(ruv.y, 1.0);
+        ruv = clamp(ruv, 0.0, 1.0);
 
-        // Code flowing south across the floor.
-        vec2 uv = vec2(p.x, -p.y) * 1.15;
-        vec2 r = codeRain(uv, 3.0, 0.4);
-        vec3 rain = uColA * r.x * 0.15 + uColB * r.y * 0.24;
-        col += rain * (1.0 - mask * 0.85);
-
-        // Blueprint grid.
-        vec2 g = abs(fract(p / 6.0 - 0.5) - 0.5) * 6.0;
-        float gd = min(g.x, g.y);
-        float gw = max(fwidth(p.x), fwidth(p.y));
-        float line = 1.0 - smoothstep(0.02 + gw * 0.5, 0.05 + gw * 1.5, gd);
-        col += uColA * line * 0.05 * (1.0 - mask);
-
-        // Traces, plazas and floor lettering.
-        float shimmer = 0.88 + 0.12 * sin(uTime * 2.2 + (p.x + p.y) * 0.45);
-        col += road * shimmer;
-
-        // A soft pool of light around the player.
-        float dpl = distance(p, uPlayer.xz);
-        col += uColA * 0.05 * exp(-dpl * dpl * 0.03);
+        float code = codeAmount(vWorld);
+        vec3 col = vec3(0.0);
+        if (code < 0.999) col += groundReal(p, ruv, inside) * (1.0 - code);
+        if (code > 0.001) col += groundCode(p, ruv, inside) * code;
+        col += uColB * waveEdge(vWorld) * 0.8;
 
         float fog = smoothstep(uFogNear, uFogFar, distance(vWorld, cameraPosition));
         col = mix(col, uFogColor, fog);
@@ -153,72 +229,154 @@ export function createGroundMaterial(shared: SharedUniforms, roads: THREE.Textur
   });
 }
 
-export function createTowerMaterial(shared: SharedUniforms): THREE.ShaderMaterial {
+/* ------------------------------------------------------------------ */
+/* Buildings, rooftop clutter, lamp posts — one instanced box mesh     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * aKind: 0 building · 1 prop (painted metal) · 2 light (emissive, aTint is its colour)
+ *        3 building beyond the edge of the map, which never resolves out of code.
+ */
+export function createCityMaterial(shared: SharedUniforms): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: { ...shared },
     vertexShader: /* glsl */ `
       attribute float aSeed;
+      attribute float aKind;
+      attribute vec3 aTint;
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying vec3 vLocal;
       varying vec3 vSize;
+      varying vec3 vTint;
       varying float vSeed;
+      varying float vKind;
       void main() {
         vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
         vWorld = wp.xyz;
-        vNormal = normal;
+        vNormal = normalize(mat3(instanceMatrix) * normal);
         vLocal = position;
-        vSize = vec3(instanceMatrix[0][0], instanceMatrix[1][1], instanceMatrix[2][2]);
+        vSize = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));
+        vTint = aTint;
         vSeed = aSeed;
+        vKind = aKind;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: /* glsl */ `
-      ${RAIN_GLSL}
-      uniform vec3 uPlayer;
-      uniform vec3 uColA;
-      uniform vec3 uColB;
-      uniform vec3 uFogColor;
-      uniform float uFogNear;
-      uniform float uFogFar;
+      ${COMMON_GLSL}
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying vec3 vLocal;
       varying vec3 vSize;
+      varying vec3 vTint;
       varying float vSeed;
+      varying float vKind;
+
+      const vec3 MOON = vec3(-0.33, 0.52, 0.79);
+
+      vec3 facadeReal(vec2 fuv) {
+        vec2 wuv = vec2(fuv.x / 1.15, (fuv.y - 0.4) / 1.35);
+        vec2 wc = floor(wuv);
+        vec2 wf = fract(wuv);
+        float inWin = step(0.2, wf.x) * step(wf.x, 0.8) * step(0.24, wf.y) * step(wf.y, 0.8);
+        inWin *= step(0.4, fuv.y) * step(fuv.y, vSize.y - 0.75);
+        // keep a solid pier at both ends of the wall
+        float span = abs(vNormal.x) > 0.5 ? vSize.z : vSize.x;
+        float along = (abs(vNormal.x) > 0.5 ? vLocal.z : vLocal.x) + 0.5;
+        inWin *= step(0.35, along * span) * step(along * span, span - 0.35);
+
+        float r = hash21(wc + vSeed * 37.0);
+        float n1 = vnoise(fuv * vec2(3.0, 1.3) + vSeed * 10.0);
+        float streak = vnoise(vec2(fuv.x * 2.2 + vSeed * 5.0, fuv.y * 0.16));
+        vec3 wall = vTint * (0.72 + 0.36 * n1) * (0.78 + 0.32 * streak);
+        wall *= 1.0 - 0.28 * smoothstep(0.1, 0.0, wf.y);
+
+        float diffuse = 0.4 + 0.6 * max(dot(vNormal, MOON), 0.0);
+        float street = exp(-fuv.y * 0.32);
+        vec3 col = wall * (ambientLight() * diffuse * 1.5 + vec3(0.13, 0.2, 0.155) * street);
+
+        vec3 glass = vec3(0.01, 0.02, 0.017) + vec3(0.025, 0.05, 0.04) * wf.y * (1.0 + uFlash * 8.0);
+        float kind = fract(r * 17.0);
+        vec3 lamp = kind < 0.58 ? vec3(1.0, 0.76, 0.42) : (kind < 0.86 ? vec3(0.5, 1.0, 0.66) : vec3(0.42, 0.62, 1.0));
+        float flick = kind < 0.86 ? 1.0 : 0.55 + 0.45 * step(0.5, fract(uTime * (1.3 + r * 3.0) + r * 9.0));
+        float blind = 0.68 + 0.32 * step(0.5, fract(wf.y * 6.0 + r * 3.0));
+        vec3 winLit = lamp * (0.5 + 0.5 * (1.0 - wf.y)) * blind * flick * 1.1;
+        col = mix(col, mix(glass, winLit, step(0.76, r)), inWin);
+        return col;
+      }
+
+      vec3 roofReal() {
+        float ex = (0.5 - abs(vLocal.x)) * vSize.x;
+        float ez = (0.5 - abs(vLocal.z)) * vSize.z;
+        float e = min(ex, ez);
+        float parapet = 1.0 - smoothstep(0.2, 0.26, e);
+        float n = vnoise(vWorld.xz * 2.6 + vSeed * 20.0);
+        vec3 col = vTint * 0.6 * (0.7 + 0.5 * n);
+        col = mix(col, vTint * 1.15, parapet);
+        float pud = smoothstep(0.58, 0.7, vnoise(vWorld.xz * 0.8 + vSeed * 5.0)) * (1.0 - parapet);
+        col = mix(col, vec3(0.1, 0.16, 0.13), pud * 0.6);
+        // tar seams and the odd patched square
+        vec2 seam = abs(fract(vWorld.xz / 1.9 + vSeed) - 0.5);
+        col *= 0.82 + 0.18 * smoothstep(0.0, 0.03, min(seam.x, seam.y));
+        col *= 0.85 + 0.3 * step(0.8, hash21(floor(vWorld.xz / 1.9 + vSeed)));
+        return col * ambientLight() * 1.35;
+      }
+
+      vec3 buildingCode() {
+        vec3 col = vec3(0.002, 0.012, 0.006);
+        if (vNormal.y > 0.5) {
+          float ex = (0.5 - abs(vLocal.x)) * vSize.x;
+          float ez = (0.5 - abs(vLocal.z)) * vSize.z;
+          float e = min(ex, ez);
+          float rim = 1.0 - smoothstep(0.05, 0.16, e);
+          float inner = (1.0 - smoothstep(0.0, 0.05, abs(e - 0.55))) * 0.3;
+          float lit = 0.5 + 0.5 * sin(uTime * (0.6 + vSeed) + vSeed * 40.0);
+          col += uColA * (rim * 0.42 + inner * lit * 0.5 + 0.018);
+        } else {
+          vec2 uv = abs(vNormal.x) > 0.5 ? vec2(vWorld.z, vWorld.y) : vec2(vWorld.x, vWorld.y);
+          vec2 r = codeRain(uv * 1.7, vSeed * 17.0 + 1.0, 1.0);
+          float lift = smoothstep(0.0, 1.6, vWorld.y);
+          col += (uColA * r.x * 0.7 + uColB * r.y * 0.95) * (0.35 + 0.65 * lift);
+          col += uColA * smoothstep(vSize.y - 0.14, vSize.y - 0.03, vWorld.y) * 0.3;
+        }
+        return col;
+      }
 
       void main() {
         // Dissolve whatever stands between the camera and the player.
         vec3 toFrag = vWorld - cameraPosition;
         float fragDist = length(toFrag);
         vec3 dir = toFrag / fragDist;
-        vec3 toP = uPlayer + vec3(0.0, 1.0, 0.0) - cameraPosition;
+        vec3 toP = uPlayer + vec3(0.0, 1.2, 0.0) - cameraPosition;
         float tP = dot(toP, dir);
         float dP = length(toP - dir * tP);
-        float occl = (1.0 - smoothstep(1.4, 3.6, dP)) * step(fragDist, tP - 0.4);
+        float occl = (1.0 - smoothstep(1.6, 4.2, dP)) * step(fragDist, tP - 0.4);
         float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-        if (occl * 0.94 > dither) discard;
+        if (occl * 0.95 > dither) discard;
 
-        vec3 col = vec3(0.004, 0.018, 0.015);
-        if (vNormal.y > 0.5) {
-          float ex = (0.5 - abs(vLocal.x)) * vSize.x;
-          float ez = (0.5 - abs(vLocal.z)) * vSize.z;
-          float e = min(ex, ez);
-          float rim = 1.0 - smoothstep(0.05, 0.16, e);
-          float inner = (1.0 - smoothstep(0.0, 0.05, abs(e - 0.55))) * 0.35;
-          float lit = 0.5 + 0.5 * sin(uTime * (0.6 + vSeed) + vSeed * 40.0);
-          col += uColA * (rim * 0.42 + inner * lit * 0.5);
-          col += uColA * 0.018;
+        float code = vKind > 2.5 ? 1.0 : codeAmount(vWorld);
+        vec3 col = vec3(0.0);
+
+        if (vKind < 0.5 || vKind > 2.5) {
+          if (code < 0.999) {
+            vec2 fuv = abs(vNormal.x) > 0.5 ? vec2(vWorld.z, vWorld.y) : vec2(vWorld.x, vWorld.y);
+            col += (vNormal.y > 0.5 ? roofReal() : facadeReal(fuv)) * (1.0 - code);
+          }
+          if (code > 0.001) col += buildingCode() * code;
+        } else if (vKind < 1.5) {
+          float diffuse = 0.35 + 0.65 * max(dot(vNormal, MOON), 0.0);
+          // Shipping containers get their corrugation; smaller props stay plain.
+          float big = step(4.0, vSize.x) * step(2.0, vSize.y);
+          float ribs = mix(1.0, 0.72 + 0.28 * step(0.5, fract((vLocal.x + vLocal.z) * vSize.x * 2.2)), big * (1.0 - step(0.5, vNormal.y)));
+          vec3 real = vTint * ribs * (ambientLight() * diffuse * 1.6 + vec3(0.045, 0.07, 0.055) * exp(-vWorld.y * 0.25));
+          col = mix(real, uColA * 0.16, code);
         } else {
-          vec2 uv = abs(vNormal.x) > 0.5 ? vec2(vWorld.z, vWorld.y) : vec2(vWorld.x, vWorld.y);
-          uv *= 1.7;
-          vec2 r = codeRain(uv, vSeed * 17.0 + 1.0, 1.0);
-          float lift = smoothstep(0.0, 1.6, vWorld.y);
-          col += (uColA * r.x * 0.7 + uColB * r.y * 0.95) * (0.35 + 0.65 * lift);
-          float top = smoothstep(vSize.y - 0.14, vSize.y - 0.03, vWorld.y);
-          col += uColA * top * 0.3;
+          float blink = vSeed > 0.5 ? step(0.55, fract(uTime * 0.6 + vSeed * 7.0)) : 1.0;
+          col = mix(vTint * 2.2 * blink, uColB * 0.7, code);
         }
 
+        col += uColB * waveEdge(vWorld) * 0.8 * step(vKind, 2.5);
         float fog = smoothstep(uFogNear, uFogFar, fragDist);
         col = mix(col, uFogColor, fog);
 
@@ -229,6 +387,105 @@ export function createTowerMaterial(shared: SharedUniforms): THREE.ShaderMateria
     `,
   });
 }
+
+/* ------------------------------------------------------------------ */
+/* Weather and light                                                   */
+/* ------------------------------------------------------------------ */
+
+/** Falling rain: line segments that wrap around the player, so the storm follows them. */
+export function createRainMaterial(shared: SharedUniforms, box: number, height: number): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: shared.uTime,
+      uPlayer: shared.uPlayer,
+      uRealR: shared.uRealR,
+      uWaveCenter: shared.uWaveCenter,
+      uFlash: shared.uFlash,
+      uBox: { value: box },
+      uHeight: { value: height },
+    },
+    transparent: true,
+    depthWrite: false,
+    vertexShader: /* glsl */ `
+      attribute vec3 aBase;
+      attribute float aSpeed;
+      attribute float aEnd;
+      uniform float uTime;
+      uniform float uBox;
+      uniform float uHeight;
+      uniform float uRealR;
+      uniform vec3 uPlayer;
+      uniform vec3 uWaveCenter;
+      varying float vAlpha;
+      void main() {
+        vec3 p = aBase;
+        p.xz = uPlayer.xz + mod(aBase.xz - uPlayer.xz + uBox * 0.5, uBox) - uBox * 0.5;
+        p.y = mod(aBase.y - uTime * aSpeed, uHeight);
+        // The second vertex of each streak trails behind, slanted by the wind.
+        p += vec3(0.09, 1.0, 0.03) * aEnd * (0.55 + aSpeed * 0.016);
+        float real = 1.0 - smoothstep(uRealR - 1.6, uRealR + 1.6, distance(p.xz, uWaveCenter.xz));
+        vAlpha = real * (0.1 + 0.2 * aEnd) * smoothstep(0.0, 1.5, p.y);
+        gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uFlash;
+      varying float vAlpha;
+      void main() {
+        gl_FragColor = vec4(vec3(0.62, 0.86, 0.72) * (1.0 + uFlash * 3.0), vAlpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+/** Cone of light under every street lamp; rain and mist make it visible. */
+export function createLampConeMaterial(shared: SharedUniforms): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: shared.uTime,
+      uRealR: shared.uRealR,
+      uWaveCenter: shared.uWaveCenter,
+      uColor: { value: new THREE.Color('#c9ffd9') },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vWorld;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+        vWorld = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uRealR;
+      uniform vec3 uWaveCenter;
+      uniform vec3 uColor;
+      varying vec2 vUv;
+      varying vec3 vWorld;
+      void main() {
+        float real = 1.0 - smoothstep(uRealR - 1.6, uRealR + 1.6, distance(vWorld.xz, uWaveCenter.xz));
+        float a = (0.012 + 0.085 * pow(vUv.y, 2.4)) * real;
+        // rain catching the light
+        a *= 0.8 + 0.2 * sin(vUv.x * 90.0 + vUv.y * 30.0 - uTime * 14.0);
+        gl_FragColor = vec4(uColor * a, a);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Holograms                                                           */
+/* ------------------------------------------------------------------ */
 
 /** Hologram plane: a photo or canvas tinted, scan-lined and softly flickering. */
 export function createHoloMaterial(shared: SharedUniforms, map: THREE.Texture, color: THREE.Color): THREE.ShaderMaterial {
@@ -274,7 +531,7 @@ export function createHoloMaterial(shared: SharedUniforms, map: THREE.Texture, c
   });
 }
 
-/** Vertical light: opaque at the base, fading out upwards. Used for pads and beacons. */
+/** Vertical light: opaque at the base, fading out upwards. Used for pads and projectors. */
 export function createBeamMaterial(color: THREE.Color, strength = 0.5): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
@@ -305,3 +562,66 @@ export function createBeamMaterial(color: THREE.Color, strength = 0.5): THREE.Sh
     `,
   });
 }
+
+/* ------------------------------------------------------------------ */
+/* Final grade                                                         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Last pass before output: the green cast, a little desaturation, a vignette,
+ * fine film grain and a trace of chromatic fringing towards the corners.
+ */
+export const GradeShader = {
+  name: 'MatrixGrade',
+  uniforms: {
+    tDiffuse: { value: null as THREE.Texture | null },
+    uTime: { value: 0 },
+    uGlitch: { value: 0 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float uTime;
+    uniform float uGlitch;
+    varying vec2 vUv;
+
+    float hash(vec2 p) {
+      return fract(sin(dot(p, vec2(12.9898, 78.233)) + uTime * 3.7) * 43758.5453);
+    }
+
+    void main() {
+      vec2 uv = vUv;
+      vec2 c = uv - 0.5;
+      float d = dot(c, c);
+
+      // Horizontal tearing while the world is being rewritten.
+      float band = step(0.93, fract(sin(floor(uv.y * 46.0) * 91.7 + floor(uTime * 24.0) * 13.1) * 43758.5453));
+      uv.x += band * uGlitch * 0.035;
+
+      vec2 fringe = c * (0.002 + uGlitch * 0.012) * (0.4 + d * 2.4);
+      vec3 col = vec3(
+        texture2D(tDiffuse, uv + fringe).r,
+        texture2D(tDiffuse, uv).g,
+        texture2D(tDiffuse, uv - fringe).b
+      );
+
+      float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col = mix(col, vec3(lum), 0.22);
+      col *= vec3(0.8, 1.06, 0.84);
+      col += vec3(0.0, 0.006, 0.003) * (1.0 - smoothstep(0.0, 0.25, lum));
+      col = max(col, 0.0);
+      col = pow(col, vec3(1.06));
+
+      col *= 1.0 - d * 0.95;
+      col += (hash(gl_FragCoord.xy) - 0.5) * 0.016;
+
+      gl_FragColor = vec4(max(col, 0.0), 1.0);
+    }
+  `,
+};
