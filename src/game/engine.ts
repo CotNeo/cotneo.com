@@ -18,7 +18,7 @@ import {
   padPosition,
   type NodeId,
 } from './config';
-import { GradeShader, createGlyphAtlas, type SharedUniforms } from './shaders';
+import { GradeShader, SanitizeShader, createGlyphAtlas, type SharedUniforms } from './shaders';
 import { createAvatar, type Avatar } from './player';
 import {
   createBillboards,
@@ -282,6 +282,7 @@ export class MatrixWorld {
     const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: coarse ? 0 : 4 });
     this.composer = new EffectComposer(this.renderer, target);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.composer.addPass(new ShaderPass(SanitizeShader));
     this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.5, 0.5, 0.45);
     this.composer.addPass(this.bloom);
     this.grade = new ShaderPass(GradeShader);
