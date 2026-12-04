@@ -20,10 +20,12 @@ import {
 } from './config';
 import { GradeShader, SanitizeShader, createGlyphAtlas, type SharedUniforms } from './shaders';
 import { createAvatar, type Avatar } from './player';
+import { AgentSystem, inSafeZone } from './agents';
 import {
   createBillboards,
   createCity,
   createCityTexture,
+  createGlossTexture,
   createGround,
   createLampCones,
   createLandmark,
@@ -33,6 +35,7 @@ import {
   createShards,
   createTraceTexture,
   type Box2,
+  type Circle,
   type CoreSign,
   type Landmark,
   type Shards,
@@ -46,6 +49,24 @@ export interface WorldEvents {
   onShard: (collected: number, total: number) => void;
   /** Lightning just struck somewhere over the city. */
   onThunder: () => void;
+  /** Health, focus charge and whether agents are on the player's trail — sent only when something changed. */
+  onCombat: (state: CombatState) => void;
+  /** The player ran out of health and is being put back at the spawn plaza. */
+  onPlayerDown: () => void;
+  onSound: (sound: GameSound) => void;
+}
+
+export type GameSound = 'shot' | 'hurt' | 'strike' | 'hit' | 'heavy' | 'derez' | 'alert' | 'focus';
+
+export interface CombatState {
+  /** 0…100 */
+  health: number;
+  /** 0…1, 1 = focus is ready */
+  focus: number;
+  /** At least one agent is hunting the player right now. */
+  traced: boolean;
+  /** Agents taken apart so far. */
+  downed: number;
 }
 
 export interface WorldOptions {
@@ -55,6 +76,8 @@ export interface WorldOptions {
   skillLevels: number[];
   /** The stack written on the billboards and around the spawn plaza. */
   core: CoreSign[];
+  /** Whether agents hunt the player. Can be flipped later with setAgentsEnabled. */
+  agents: boolean;
   /** Force a quality tier (0 best … 3 lightest) instead of adapting to the frame rate. */
   quality?: number;
 }
@@ -64,6 +87,7 @@ export interface MinimapState {
   z: number;
   heading: number;
   taken: boolean[];
+  agents: { x: number; z: number; chasing: boolean }[];
 }
 
 const BG = 0x050b08;
@@ -77,6 +101,11 @@ const CAMERA_DIR = new THREE.Vector3(0, Math.sin(ELEVATION), Math.cos(ELEVATION)
 const ALL_CODE = -12;
 const ALL_REAL = 600;
 const WAVE_SECONDS = 2.1;
+const FOCUS_SECONDS = 1.15;
+const FOCUS_COOLDOWN = 2.4;
+const DODGE_SECONDS = 0.24;
+const DODGE_SPEED = 27;
+const STRIKE_SECONDS = 0.3;
 
 const QUALITY = [
   { pixelRatio: 1.5, bloom: true },
@@ -128,6 +157,26 @@ export class MatrixWorld {
   private readonly shards: Shards;
   private readonly packets: { update: (time: number) => void };
   private readonly colliders: Box2[];
+  private readonly circles: Circle[];
+  private readonly agents: AgentSystem;
+  private agentsEnabled: boolean;
+
+  // Combat. Health regenerates out of trouble; focus is the dodge that slows the world.
+  private health = 100;
+  private sinceHurt = 10;
+  private hurtFlash = 0;
+  private untouchableFor = 0;
+  private dodgeFor = 0;
+  private readonly dodgeDir = new THREE.Vector2();
+  private focusFor = 0;
+  private focusCooldown = 0;
+  private strikeFor = 0;
+  private strikeHeavy = false;
+  private strikeLanded = false;
+  private combo = 0;
+  private sinceStrike = 10;
+  private downFor = 0;
+  private lastCombat = '';
   private readonly marker: THREE.Mesh;
   private readonly bursts: { mesh: THREE.Mesh; life: number }[] = [];
 
@@ -205,6 +254,10 @@ export class MatrixWorld {
     const moon = new THREE.DirectionalLight(0xcfeedd, 1.15);
     moon.position.set(-8, 14, 10);
     this.scene.add(moon);
+    // Rim light from behind the scene, so dark coats and suits keep an edge against dark streets.
+    const rim = new THREE.DirectionalLight(0xa6ffcb, 1.5);
+    rim.position.set(2, 9, -14);
+    this.scene.add(rim);
     // A little light travels with the player, as if every lamp they pass were theirs.
     this.playerLight = new THREE.PointLight(0xd4ffe2, 30, 13, 2);
     this.scene.add(this.playerLight);
@@ -228,6 +281,7 @@ export class MatrixWorld {
       createGround(this.shared, {
         city: createCityTexture(fontFamily, options.core),
         light: createLightTexture(),
+        gloss: createGlossTexture(),
         traces: createTraceTexture(fontFamily),
       }),
     );
@@ -236,6 +290,27 @@ export class MatrixWorld {
     const billboards = createBillboards(options.core, fontFamily);
     this.scene.add(billboards.group);
     this.colliders = [...city.colliders, ...billboards.colliders];
+    this.circles = city.circles;
+    this.agentsEnabled = options.agents;
+    this.agents = new AgentSystem(
+      {
+        blocked: (x, z, radius) => this.blocked(x, z, radius),
+        lineOfSight: (ax, az, bx, bz) => this.lineOfSight(ax, az, bx, bz),
+        onShot: () => this.events.onSound('shot'),
+        onPlayerHit: (damage) => this.hurt(damage),
+        onAgentHit: (x, z, heavy) => {
+          this.burst(x, z, heavy ? 0xffffff : 0xd8ffe6);
+          this.events.onSound(heavy ? 'heavy' : 'hit');
+        },
+        onAgentDown: (x, z) => {
+          this.burst(x, z, 0x3dff8b);
+          this.events.onSound('derez');
+        },
+        onSpotted: () => this.events.onSound('alert'),
+      },
+      5,
+    );
+    this.scene.add(this.agents.group);
     this.scene.add(createLampCones(this.shared));
     this.scene.add(createRain(this.shared, coarse ? 900 : 1700));
 
@@ -324,10 +399,46 @@ export class MatrixWorld {
     this.code = code;
     this.wave = { toReal: !code, t: 0 };
     this.shared.uWaveCenter.value.copy(this.pos);
+    this.agents.setCodeView(code);
   }
 
   get codeView(): boolean {
     return this.code;
+  }
+
+  /** Switch the hunt on or off. Off, the agents keep walking their beats and ignore the player. */
+  setAgentsEnabled(enabled: boolean): void {
+    this.agentsEnabled = enabled;
+    if (!enabled) this.agents.standDown();
+  }
+
+  /** Throw a strike at whatever is in front of the player; every third one in a row is a heavy blow. */
+  strike(): void {
+    if (!this.inputEnabled || this.strikeFor > 0 || this.dodgeFor > 0 || this.downFor > 0) return;
+    this.combo = this.sinceStrike < 0.9 ? this.combo + 1 : 1;
+    this.sinceStrike = 0;
+    this.strikeHeavy = this.combo % 3 === 0;
+    this.strikeFor = STRIKE_SECONDS;
+    this.strikeLanded = false;
+    this.moveTarget = null;
+    const target = this.agents.nearest(this.pos.x, this.pos.z, 3.6);
+    if (target) this.heading = Math.atan2(target.x - this.pos.x, target.z - this.pos.z);
+    this.events.onSound('strike');
+  }
+
+  /** Focus: a short dash during which nothing can touch the player, and the world slows to a crawl. */
+  dodge(): void {
+    if (!this.inputEnabled || this.focusCooldown > 0 || this.downFor > 0) return;
+    const speed = Math.hypot(this.vel.x, this.vel.z);
+    if (speed > 1) this.dodgeDir.set(this.vel.x / speed, this.vel.z / speed);
+    else this.dodgeDir.set(Math.sin(this.heading), Math.cos(this.heading));
+    this.dodgeFor = DODGE_SECONDS;
+    this.untouchableFor = 0.55;
+    this.focusFor = FOCUS_SECONDS;
+    this.focusCooldown = FOCUS_COOLDOWN;
+    this.strikeFor = 0;
+    this.moveTarget = null;
+    this.events.onSound('focus');
   }
 
   setInputEnabled(enabled: boolean): void {
@@ -376,10 +487,18 @@ export class MatrixWorld {
     this.camTarget.set(x, 1, z);
     for (const n of NODES) this.armed.set(n.id, true);
     this.burst(x, z, node.color);
+    // Jumping down a hard line shakes off anything that was following.
+    this.agents.standDown();
   }
 
   getMinimapState(): MinimapState {
-    return { x: this.pos.x, z: this.pos.z, heading: this.heading, taken: this.shards.taken };
+    return {
+      x: this.pos.x,
+      z: this.pos.z,
+      heading: this.heading,
+      taken: this.shards.taken,
+      agents: this.agentsEnabled ? this.agents.positions() : [],
+    };
   }
 
   dispose(): void {
@@ -413,6 +532,7 @@ export class MatrixWorld {
         material.dispose();
       }
     });
+    this.agents.dispose();
     this.composer.dispose();
     this.renderer.dispose();
     canvas.remove();
@@ -430,11 +550,16 @@ export class MatrixWorld {
         this.moveTarget = null;
         e.preventDefault();
       }
-    } else if ((e.code === 'KeyE' || e.code === 'Enter' || e.code === 'Space') && !e.repeat) {
-      // Leave Enter/Space alone when a button has the focus, so the HUD stays keyboard-usable.
-      if (e.code !== 'KeyE' && (tag === 'BUTTON' || tag === 'A')) return;
+    } else if ((e.code === 'KeyE' || e.code === 'Enter') && !e.repeat) {
+      // Leave Enter alone when a button has the focus, so the HUD stays keyboard-usable.
+      if (e.code === 'Enter' && (tag === 'BUTTON' || tag === 'A')) return;
       e.preventDefault();
       this.interact();
+    } else if (e.code === 'Space' && !e.repeat) {
+      e.preventDefault();
+      this.dodge();
+    } else if ((e.code === 'KeyF' || e.code === 'KeyJ') && !e.repeat) {
+      this.strike();
     }
   };
 
@@ -471,6 +596,10 @@ export class MatrixWorld {
       this.pinchZoom = this.zoom;
       this.steerPointer = null;
       this.moveTarget = null;
+      return;
+    }
+    if (e.button === 2 && e.pointerType === 'mouse') {
+      this.strike();
       return;
     }
     if (e.button !== 0 && e.pointerType === 'mouse') return;
@@ -515,14 +644,127 @@ export class MatrixWorld {
 
   /* ------------------------------ simulation ------------------------------ */
 
-  private blocked(x: number, z: number): boolean {
+  private blocked(x: number, z: number, radius = PLAYER_RADIUS): boolean {
     if (Math.abs(x) > WORLD_LIMIT || Math.abs(z) > WORLD_LIMIT) return true;
     for (const b of this.colliders) {
-      if (x > b.minX - PLAYER_RADIUS && x < b.maxX + PLAYER_RADIUS && z > b.minZ - PLAYER_RADIUS && z < b.maxZ + PLAYER_RADIUS) {
+      if (x > b.minX - radius && x < b.maxX + radius && z > b.minZ - radius && z < b.maxZ + radius) {
         return true;
       }
     }
+    for (const c of this.circles) {
+      const dx = x - c.x;
+      const dz = z - c.z;
+      const r = c.r + radius;
+      if (dx * dx + dz * dz < r * r) return true;
+    }
     return false;
+  }
+
+  /** Slab test of the segment against every building: can one end see the other? */
+  private lineOfSight(ax: number, az: number, bx: number, bz: number): boolean {
+    const dx = bx - ax;
+    const dz = bz - az;
+    for (const b of this.colliders) {
+      let t0 = 0;
+      let t1 = 1;
+      if (Math.abs(dx) < 1e-6) {
+        if (ax < b.minX || ax > b.maxX) continue;
+      } else {
+        const a = (b.minX - ax) / dx;
+        const c = (b.maxX - ax) / dx;
+        t0 = Math.max(t0, Math.min(a, c));
+        t1 = Math.min(t1, Math.max(a, c));
+      }
+      if (Math.abs(dz) < 1e-6) {
+        if (az < b.minZ || az > b.maxZ) continue;
+      } else {
+        const a = (b.minZ - az) / dz;
+        const c = (b.maxZ - az) / dz;
+        t0 = Math.max(t0, Math.min(a, c));
+        t1 = Math.min(t1, Math.max(a, c));
+      }
+      if (t0 <= t1) return false;
+    }
+    return true;
+  }
+
+  private hurt(damage: number): void {
+    if (this.downFor > 0 || this.untouchableFor > 0) return;
+    this.health = Math.max(0, this.health - damage);
+    this.sinceHurt = 0;
+    this.hurtFlash = 1;
+    this.events.onSound('hurt');
+    if (this.health <= 0) {
+      // Traced. The connection drops and comes back at the spawn plaza a moment later.
+      this.downFor = 1.7;
+      this.inputEnabled = false;
+      this.keys.clear();
+      this.moveTarget = null;
+      this.vel.set(0, 0, 0);
+      this.agents.standDown();
+      this.events.onPlayerDown();
+    }
+  }
+
+  /** Strikes, the dodge dash, health, and the agents themselves. `worldDt` is slowed while focus is active. */
+  private updateCombat(dt: number, worldDt: number): void {
+    this.sinceHurt += dt;
+    this.sinceStrike += dt;
+    this.hurtFlash = Math.max(0, this.hurtFlash - dt * 2.2);
+    this.untouchableFor = Math.max(0, this.untouchableFor - dt);
+    this.focusFor = Math.max(0, this.focusFor - dt);
+    this.focusCooldown = Math.max(0, this.focusCooldown - dt);
+
+    if (this.strikeFor > 0) {
+      this.strikeFor -= dt;
+      // The blow connects a third of the way through the swing.
+      if (!this.strikeLanded && this.strikeFor < STRIKE_SECONDS * 0.66) {
+        this.strikeLanded = true;
+        this.agents.strike(this.pos.x, this.pos.z, this.heading, this.strikeHeavy);
+      }
+    }
+
+    if (this.downFor > 0) {
+      this.downFor -= dt;
+      if (this.downFor <= 0) {
+        this.pos.set(SPAWN.x, 0, SPAWN.z + 1.2);
+        this.camTarget.set(SPAWN.x, 1, SPAWN.z);
+        this.health = 100;
+        this.heading = 0;
+        this.inputEnabled = !this.focus;
+        this.burst(this.pos.x, this.pos.z, 0x3dff8b);
+      }
+    } else if (this.sinceHurt > 3.5 && this.health < 100) {
+      this.health = Math.min(100, this.health + dt * 9);
+    }
+
+    // Agents freeze while a panel is being read: nobody gets shot in the back mid-paragraph.
+    if (!this.focus) {
+      this.agents.update(
+        worldDt,
+        this.time,
+        {
+          x: this.pos.x,
+          z: this.pos.z,
+          untouchable: this.untouchableFor > 0,
+          safe: inSafeZone(this.pos.x, this.pos.z),
+          alive: this.downFor <= 0 && this.entered,
+        },
+        this.agentsEnabled && this.entered,
+      );
+    }
+
+    const state: CombatState = {
+      health: Math.round(this.health),
+      focus: Math.round((1 - this.focusCooldown / FOCUS_COOLDOWN) * 20) / 20,
+      traced: this.agentsEnabled && this.agents.chasing,
+      downed: this.agents.downed,
+    };
+    const key = `${state.health}|${state.focus}|${state.traced}|${state.downed}`;
+    if (key !== this.lastCombat) {
+      this.lastCombat = key;
+      this.events.onCombat(state);
+    }
   }
 
   private burst(x: number, z: number, color: string | number): void {
@@ -577,9 +819,19 @@ export class MatrixWorld {
       iz = 0;
     }
 
+    if (this.strikeFor > 0) {
+      // Planted for the length of a swing.
+      ix *= 0.15;
+      iz *= 0.15;
+    }
     const accel = Math.min(1, dt * 11);
     this.vel.x += (ix * speed - this.vel.x) * accel;
     this.vel.z += (iz * speed - this.vel.z) * accel;
+    if (this.dodgeFor > 0) {
+      this.dodgeFor -= dt;
+      this.vel.x = this.dodgeDir.x * DODGE_SPEED;
+      this.vel.z = this.dodgeDir.y * DODGE_SPEED;
+    }
 
     const beforeX = this.pos.x;
     const beforeZ = this.pos.z;
@@ -617,7 +869,12 @@ export class MatrixWorld {
     }
     this.avatar.group.position.copy(this.pos);
     this.avatar.group.rotation.y = this.heading;
-    this.avatar.update(this.time, dt, Math.min(1, speedNow / SPRINT_SPEED));
+    this.avatar.update(this.time, dt, Math.min(1, speedNow / SPRINT_SPEED), {
+      strike: this.strikeFor > 0 ? 1 - this.strikeFor / STRIKE_SECONDS : 0,
+      heavy: this.strikeHeavy,
+      dodge: this.dodgeFor > 0 ? 1 : 0,
+      down: this.downFor > 0 ? Math.min(1, (1.7 - this.downFor) * 2.5) : 0,
+    });
     this.playerLight.position.set(this.pos.x + 0.6, 3.6, this.pos.z + 2.2);
 
     // Shards.
@@ -722,14 +979,18 @@ export class MatrixWorld {
     const raw = (now - this.last) / 1000;
     this.last = now;
     const dt = Math.min(0.05, Math.max(0, raw));
-    this.time += dt;
+    // Focus: for a second the world runs at a quarter speed while the player keeps most of theirs.
+    const focus = Math.min(1, this.focusFor / 0.25);
+    const worldDt = dt * (1 - focus * 0.74);
+    this.time += worldDt;
     this.shared.uTime.value = this.time;
 
-    this.step(dt);
+    this.step(dt * (1 - focus * 0.12));
+    this.updateCombat(dt, worldDt);
     const glitch = this.updateAtmosphere(dt);
     this.updateCamera(dt);
 
-    for (const landmark of this.landmarks) landmark.update(this.time, dt);
+    for (const landmark of this.landmarks) landmark.update(this.time, worldDt);
     this.shards.update(this.time);
     this.packets.update(this.time);
 
@@ -750,7 +1011,9 @@ export class MatrixWorld {
     }
 
     this.grade.uniforms.uTime.value = this.time;
-    this.grade.uniforms.uGlitch.value = glitch;
+    this.grade.uniforms.uGlitch.value = Math.max(glitch, this.downFor > 0 ? 1 : 0);
+    this.grade.uniforms.uFocus.value = focus;
+    this.grade.uniforms.uHurt.value = Math.max(this.hurtFlash, this.health < 35 ? 0.35 + 0.2 * Math.sin(now * 0.008) : 0);
     this.composer.render(dt);
 
     this.watchFrameRate(raw);

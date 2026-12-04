@@ -48,6 +48,12 @@ export interface Box2 {
   maxZ: number;
 }
 
+export interface Circle {
+  x: number;
+  z: number;
+  r: number;
+}
+
 export interface Landmark {
   node: NodeDef;
   group: THREE.Group;
@@ -307,6 +313,42 @@ export function createLightTexture(): THREE.CanvasTexture {
   return canvasTexture(canvas, 2);
 }
 
+/**
+ * Reflections on the wet street. The camera always looks north, so every light
+ * smears towards the viewer (+z): lamps as thin streaks, billboards as broad
+ * sheets, plazas as a wash of their own colour. The shader breaks these up with
+ * noise so they read as light on rough, wet asphalt.
+ */
+export function createGlossTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const s = size / (MAP_EXTENT * 2);
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, size, size);
+  ctx.globalCompositeOperation = 'lighter';
+  const px = (v: number) => (v + MAP_EXTENT) * s;
+  const smear = (x: number, z: number, width: number, length: number, color: string, strength: number) => {
+    const g = ctx.createLinearGradient(0, px(z), 0, px(z + length));
+    g.addColorStop(0, rgba(color, strength));
+    g.addColorStop(0.25, rgba(color, strength * 0.55));
+    g.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = g;
+    // Soft sides: a few overlapping strips of decreasing width.
+    for (const k of [1, 0.62, 0.3]) {
+      ctx.globalAlpha = 0.45;
+      ctx.fillRect(px(x - (width * k) / 2), px(z), width * k * s, length * s);
+    }
+    ctx.globalAlpha = 1;
+  };
+  for (const lamp of LAMPS) smear(lamp.hx, lamp.hz - 0.5, 1.5, 11, '#c9ffd9', 0.9);
+  for (const [x, z] of BILLBOARD_POSITIONS) smear(x, z + 0.5, BILLBOARD_SIZE.width * 0.9, 10, '#7dffb0', 0.6);
+  for (const node of NODES) smear(node.x, node.z + 2, 7, 12, node.color, 0.5);
+  return canvasTexture(canvas, 2);
+}
+
 /** The same streets as glowing traces — what the floor looks like in code view. */
 export function createTraceTexture(fontFamily: string): THREE.CanvasTexture {
   const size = 1024;
@@ -381,7 +423,7 @@ export function createTraceTexture(fontFamily: string): THREE.CanvasTexture {
 
 export function createGround(
   shared: SharedUniforms,
-  textures: { city: THREE.Texture; light: THREE.Texture; traces: THREE.Texture },
+  textures: { city: THREE.Texture; light: THREE.Texture; gloss: THREE.Texture; traces: THREE.Texture },
 ): THREE.Mesh {
   const geometry = new THREE.PlaneGeometry(560, 560);
   geometry.rotateX(-Math.PI / 2);
@@ -417,10 +459,50 @@ const CONTAINER_TINTS: [number, number, number][] = [
   [0.5, 0.5, 0.48],
 ];
 
-export function createCity(shared: SharedUniforms): { mesh: THREE.InstancedMesh; colliders: Box2[] } {
+const CAR_PAINT: [number, number, number][] = [
+  [0.05, 0.05, 0.06],
+  [0.07, 0.11, 0.2],
+  [0.24, 0.05, 0.05],
+  [0.34, 0.36, 0.37],
+  [0.5, 0.5, 0.48],
+  [0.06, 0.14, 0.1],
+];
+
+/** Where cars are parked: against the kerb, nose along the street. */
+function parkedCars(): { x: number; z: number; yaw: number; paint: [number, number, number] }[] {
+  const rng = mulberry32(88);
+  const cars: { x: number; z: number; yaw: number; paint: [number, number, number] }[] = [];
+  for (const road of ALL_ROADS) {
+    const length = polylineLength(road);
+    let side = rng() > 0.5 ? 1 : -1;
+    for (let d = 14; d < length - 12; d += 9 + rng() * 9) {
+      side = -side;
+      const [ax, az] = pointAlong(road, d - 0.5);
+      const [bx, bz] = pointAlong(road, d + 0.5);
+      const len = Math.hypot(bx - ax, bz - az) || 1;
+      const tx = (bx - ax) / len;
+      const tz = (bz - az) / len;
+      const [cx, cz] = pointAlong(road, d);
+      const x = cx - tz * side * (ROAD_HALF - 1.05);
+      const z = cz + tx * side * (ROAD_HALF - 1.05);
+      if (rng() < 0.3) continue;
+      if (Math.hypot(x - SPAWN.x, z - SPAWN.z) < SPAWN_RADIUS + 8) continue;
+      if (NODES.some((n) => Math.hypot(x - n.x, z - n.z) < PLAZA_RADIUS + 7.5)) continue;
+      if (SHARD_POSITIONS.some(([sx, sz]) => Math.hypot(x - sx, z - sz) < 3.4)) continue;
+      if (cars.some((c) => Math.hypot(c.x - x, c.z - z) < 7)) continue;
+      // Stay clear of junctions, where another street would run straight through the car.
+      if (distanceToRoads(x, z) < ROAD_HALF - 1.4) continue;
+      cars.push({ x, z, yaw: Math.atan2(-tz, tx), paint: CAR_PAINT[Math.floor(rng() * CAR_PAINT.length)] });
+    }
+  }
+  return cars;
+}
+
+export function createCity(shared: SharedUniforms): { mesh: THREE.InstancedMesh; colliders: Box2[]; circles: Circle[] } {
   const rng = mulberry32(20261204);
   const items: BoxItem[] = [];
   const colliders: Box2[] = [];
+  const circles: Circle[] = [];
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const up = new THREE.Vector3(0, 1, 0);
@@ -522,6 +604,34 @@ export function createCity(shared: SharedUniforms): { mesh: THREE.InstancedMesh;
     });
   }
 
+  // Parked cars: body, cabin, four wheels, tail lights left on.
+  for (const car of parkedCars()) {
+    const cos = Math.cos(car.yaw);
+    const sin = Math.sin(car.yaw);
+    // Local +x is the length of the car; offsets are rotated into the world by hand.
+    const at = (lx: number, lz: number): [number, number] => [car.x + lx * cos + lz * sin, car.z - lx * sin + lz * cos];
+    box(car.x, 0.3, car.z, 4.15, 0.68, 1.74, 1, car.paint, 0, car.yaw);
+    const [kx, kz] = at(-0.25, 0);
+    box(kx, 0.98, kz, 2.2, 0.56, 1.52, 1, [0.03, 0.045, 0.045], 0, car.yaw);
+    for (const [lx, lz] of [
+      [1.3, 0.8],
+      [1.3, -0.8],
+      [-1.3, 0.8],
+      [-1.3, -0.8],
+    ]) {
+      const [wx, wz] = at(lx, lz);
+      box(wx, 0, wz, 0.66, 0.66, 0.24, 1, [0.02, 0.02, 0.02], 0, car.yaw);
+    }
+    for (const lz of [0.62, -0.62]) {
+      const [tx, tz] = at(-2.09, lz);
+      box(tx, 0.62, tz, 0.05, 0.14, 0.34, 2, [0.42, 0.02, 0.02], 0, car.yaw);
+    }
+    for (const lx of [1.05, -1.05]) {
+      const [px, pz] = at(lx, 0);
+      circles.push({ x: px, z: pz, r: 1.02 });
+    }
+  }
+
   const geometry = new THREE.BoxGeometry(1, 1, 1);
   geometry.translate(0, 0.5, 0);
   const seeds = new Float32Array(items.length);
@@ -539,7 +649,7 @@ export function createCity(shared: SharedUniforms): { mesh: THREE.InstancedMesh;
   geometry.setAttribute('aTint', new THREE.InstancedBufferAttribute(tintArray, 3));
   mesh.instanceMatrix.needsUpdate = true;
   mesh.frustumCulled = false;
-  return { mesh, colliders };
+  return { mesh, colliders, circles };
 }
 
 export function createLampCones(shared: SharedUniforms): THREE.InstancedMesh {

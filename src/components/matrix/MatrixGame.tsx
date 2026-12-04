@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties } from 're
 import Link from 'next/link';
 import { coreStack, projects, site, skillGroups } from '@/data/profile';
 import { NODES, NODE_BY_ID, SHARD_POSITIONS, type NodeId } from '@/game/config';
-import { MatrixWorld } from '@/game/engine';
+import { MatrixWorld, type CombatState } from '@/game/engine';
 import { GameAudio } from '@/game/audio';
 import Minimap from './Minimap';
 import Joystick from './Joystick';
@@ -18,10 +18,12 @@ interface Save {
   visited: NodeId[];
   shards: number[];
   muted: boolean;
+  /** Agents hunt the player unless this was switched off. */
+  agents: boolean;
 }
 
 function loadSave(): Save {
-  const empty: Save = { visited: [], shards: [], muted: false };
+  const empty: Save = { visited: [], shards: [], muted: false, agents: true };
   try {
     const raw = window.localStorage.getItem(SAVE_KEY);
     if (!raw) return empty;
@@ -32,6 +34,7 @@ function loadSave(): Save {
         ? data.shards.filter((i) => Number.isInteger(i) && i >= 0 && i < SHARD_POSITIONS.length)
         : [],
       muted: data.muted === true,
+      agents: data.agents !== false,
     };
   } catch {
     return empty;
@@ -72,6 +75,10 @@ const MatrixGame = () => {
   const [finale, setFinale] = useState(false);
   const [showHelp, setShowHelp] = useState(true);
   const [codeView, setCodeView] = useState(true);
+  const [combat, setCombat] = useState<CombatState>({ health: 100, focus: 1, traced: false, downed: 0 });
+  const [agentsOn, setAgentsOn] = useState(true);
+  const [down, setDown] = useState(false);
+  const agentsRef = useRef(true);
   const [compact, setCompact] = useState(false);
   const [objective, setObjective] = useState<{ id: NodeId; distance: number; arrow: string } | null>(null);
 
@@ -87,6 +94,7 @@ const MatrixGame = () => {
       visited: visitedRef.current,
       shards: taken.flatMap((t, i) => (t ? [i] : [])),
       muted: mutedRef.current,
+      agents: agentsRef.current,
     });
   }, []);
 
@@ -152,6 +160,13 @@ const MatrixGame = () => {
     persist();
   }, [persist]);
 
+  const toggleAgents = useCallback(() => {
+    agentsRef.current = !agentsRef.current;
+    setAgentsOn(agentsRef.current);
+    worldRef.current?.setAgentsEnabled(agentsRef.current);
+    persist();
+  }, [persist]);
+
   /** Flip between the rain-soaked city and the code it is made of. */
   const setView = useCallback((code: boolean) => {
     const world = worldRef.current;
@@ -185,6 +200,8 @@ const MatrixGame = () => {
     const save = loadSave();
     visitedRef.current = save.visited;
     mutedRef.current = save.muted;
+    agentsRef.current = save.agents;
+    setAgentsOn(save.agents);
     setVisited(save.visited);
     setShardCount(save.shards.length);
     setMuted(save.muted);
@@ -202,6 +219,12 @@ const MatrixGame = () => {
         },
         onAccess: (id) => handlers.current.openPanel(id),
         onThunder: () => audio.thunder(),
+        onCombat: setCombat,
+        onSound: (sound) => audio.play(sound),
+        onPlayerDown: () => {
+          setDown(true);
+          window.setTimeout(() => setDown(false), 1900);
+        },
         onShard: (collected, total) => {
           setShardCount(collected);
           audio.shard(collected);
@@ -219,6 +242,7 @@ const MatrixGame = () => {
         projectCount: projects.length,
         skillLevels: skillGroups.map((group) => group.skills.filter((skill) => skill.level === 'Production').length),
         core: coreStack,
+        agents: save.agents,
         quality: quality === null ? undefined : Number(quality),
       },
     )
@@ -228,6 +252,10 @@ const MatrixGame = () => {
           return;
         }
         worldRef.current = world;
+        // ?debug exposes the world on window, for automated play-throughs.
+        if (new URLSearchParams(window.location.search).has('debug')) {
+          (window as unknown as { __mx?: MatrixWorld }).__mx = world;
+        }
         if (save.shards.length === SHARD_POSITIONS.length) world.setAura(true);
         setStatus('ready');
       })
@@ -273,13 +301,14 @@ const MatrixGame = () => {
         return;
       }
       if (e.code === 'KeyM') toggleMute();
+      if (e.code === 'KeyP') toggleAgents();
       if (e.code === 'KeyV' && worldRef.current) setView(!worldRef.current.codeView);
       const digit = /^Digit([1-7])$/.exec(e.code);
       if (digit) warp(NODES[Number(digit[1]) - 1].id);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [closePanel, enter, phase, setView, status, toggleMute, warp]);
+  }, [closePanel, enter, phase, setView, status, toggleAgents, toggleMute, warp]);
 
   // "Next node" pointer in the HUD.
   useEffect(() => {
@@ -424,6 +453,12 @@ const MatrixGame = () => {
                 </dt>
                 <dd>or jump straight to a section from the top bar</dd>
               </div>
+              <div>
+                <dt>
+                  <kbd>fight</kbd>
+                </dt>
+                <dd>strike and focus buttons sit under your right thumb</dd>
+              </div>
             </dl>
             <dl className="mx-keys mx-desktop mt-6">
               <div>
@@ -440,6 +475,18 @@ const MatrixGame = () => {
                   <kbd>E</kbd>
                 </dt>
                 <dd>access a node — or just step on its pad</dd>
+              </div>
+              <div>
+                <dt>
+                  <kbd>F</kbd>
+                </dt>
+                <dd>strike an agent · every third blow is a kick</dd>
+              </div>
+              <div>
+                <dt>
+                  <kbd>Space</kbd>
+                </dt>
+                <dd>focus — dash through bullets while time slows</dd>
               </div>
               <div>
                 <dt>
@@ -460,6 +507,10 @@ const MatrixGame = () => {
                 <dd>see the code the city is made of</dd>
               </div>
             </dl>
+            <p className="mt-4 text-[13px] leading-relaxed text-mist">
+              <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-[#ff5252]">agents</span> patrol the ring
+              road. If one spots you, break its line of sight, outrun it, or reach a plaza — they cannot follow you there.
+            </p>
             {visited.length > 0 && (
               <p className="mt-4 font-mono text-[11px] text-mist">
                 saved run found — {visited.length}/{NODES.length} nodes, {shardCount}/{SHARD_POSITIONS.length} shards
@@ -507,6 +558,18 @@ const MatrixGame = () => {
                     ♪{' '}
                   </span>
                   {muted ? 'off' : 'on'}
+                </button>
+                <button
+                  type="button"
+                  className={`mx-ghost mx-agents${agentsOn ? ' is-on' : ''}`}
+                  onClick={toggleAgents}
+                  aria-pressed={agentsOn}
+                  title="Agents hunt you while this is on (P)"
+                >
+                  <span className="hidden md:inline">agents {agentsOn ? 'on' : 'off'}</span>
+                  <span className="md:hidden" aria-hidden>
+                    {agentsOn ? '☠' : '☮'}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -602,6 +665,18 @@ const MatrixGame = () => {
                 </dt>
                 <dd>code view</dd>
               </div>
+              <div>
+                <dt>
+                  <kbd>F</kbd>
+                </dt>
+                <dd>strike</dd>
+              </div>
+              <div>
+                <dt>
+                  <kbd>Space</kbd>
+                </dt>
+                <dd>focus dodge</dd>
+              </div>
             </dl>
           )}
 
@@ -611,8 +686,37 @@ const MatrixGame = () => {
             </div>
           )}
 
+          {combat.traced && !panel && (
+            <p className="mx-traced" role="status">
+              <b>traced</b> — break line of sight or reach a plaza
+            </p>
+          )}
+
+          {!panel && (
+            <div className="mx-touch mx-actions">
+              <button type="button" className="mx-action is-focus" onPointerDown={() => worldRef.current?.dodge()} aria-label="Focus dodge">
+                <span style={{ height: `${combat.focus * 100}%` }} aria-hidden />
+                focus
+              </button>
+              <button type="button" className="mx-action" onPointerDown={() => worldRef.current?.strike()} aria-label="Strike">
+                strike
+              </button>
+            </div>
+          )}
+
           {!panel && !finale && (
             <div className="mx-bottom">
+              <div className={`mx-vitals${combat.health < 35 ? ' is-low' : ''}`} aria-label={`Signal ${combat.health} percent`}>
+                <span className="mx-vital-label">signal</span>
+                <span className="mx-bar">
+                  <span style={{ width: `${combat.health}%` }} />
+                </span>
+                <span className="mx-vital-label">focus</span>
+                <span className="mx-bar is-focus">
+                  <span style={{ width: `${combat.focus * 100}%` }} />
+                </span>
+                {combat.downed > 0 && <span className="mx-vital-label mx-kills">agents ×{combat.downed}</span>}
+              </div>
               {nearNode ? (
                 <button type="button" className="mx-prompt" style={cssVar(nearNode.color)} onClick={() => worldRef.current?.interact()}>
                   <kbd className="mx-desktop">E</kbd>
@@ -706,6 +810,13 @@ const MatrixGame = () => {
         </>
       )}
 
+      {down && (
+        <div className="mx-down" role="status">
+          <p>connection lost</p>
+          <span>traced by an agent — rerouting through the root node</span>
+        </div>
+      )}
+      {combat.traced && phase === 'play' && !panel && <div className="mx-alert-frame" aria-hidden />}
       {warping && <div className="mx-warp" aria-hidden />}
     </div>
   );

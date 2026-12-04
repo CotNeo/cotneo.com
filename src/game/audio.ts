@@ -100,6 +100,61 @@ export class GameAudio {
     }
   }
 
+  /** Combat sounds, all synthesized: a noise crack for gunfire, tones for everything else. */
+  play(sound: 'shot' | 'hurt' | 'strike' | 'hit' | 'heavy' | 'derez' | 'alert' | 'focus'): void {
+    switch (sound) {
+      case 'shot':
+        this.crack(0.16, 1800, 0.22);
+        this.tone(170, 55, 0.14, 0.12, 'square');
+        break;
+      case 'hurt':
+        this.tone(220, 70, 0.22, 0.13, 'sawtooth');
+        this.crack(0.1, 500, 0.12);
+        break;
+      case 'strike':
+        this.crack(0.09, 900, 0.05);
+        break;
+      case 'hit':
+        this.tone(190, 80, 0.1, 0.14, 'square');
+        this.crack(0.07, 1400, 0.1);
+        break;
+      case 'heavy':
+        this.tone(140, 40, 0.24, 0.2, 'square');
+        this.crack(0.14, 800, 0.18);
+        break;
+      case 'derez':
+        this.tone(1400, 60, 0.55, 0.08, 'sawtooth');
+        this.tone(2100, 300, 0.4, 0.04, 'square', 0.05);
+        break;
+      case 'alert':
+        this.tone(880, 880, 0.12, 0.07, 'square');
+        this.tone(660, 660, 0.18, 0.07, 'square', 0.14);
+        break;
+      case 'focus':
+        this.tone(520, 70, 0.9, 0.09, 'sine');
+        this.tone(1040, 140, 0.9, 0.035, 'triangle');
+        break;
+    }
+  }
+
+  /** A short burst of filtered noise. */
+  private crack(duration: number, cutoff: number, volume: number): void {
+    if (!this.ctx || !this.master || !this.noise || this.muted) return;
+    const t0 = this.ctx.currentTime;
+    const source = this.ctx.createBufferSource();
+    source.buffer = this.noise;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(cutoff * 3, t0);
+    filter.frequency.exponentialRampToValueAtTime(cutoff, t0 + duration);
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(volume, t0);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
+    source.connect(filter).connect(gain).connect(this.master);
+    source.start(t0, Math.random());
+    source.stop(t0 + duration + 0.02);
+  }
+
   thunder(): void {
     if (!this.ctx || !this.master || !this.noise || this.muted) return;
     const ctx = this.ctx;

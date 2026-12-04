@@ -112,7 +112,7 @@ vec2 codeRain(vec2 uv, float seed, float flow) {
 
 // Night ambient, with the occasional lightning flash folded in.
 vec3 ambientLight() {
-  return vec3(0.085, 0.125, 0.1) * (1.0 + uFlash * 7.0);
+  return vec3(0.105, 0.155, 0.125) * (1.0 + uFlash * 7.0);
 }
 `;
 
@@ -137,7 +137,7 @@ export interface SharedUniforms {
 
 export function createGroundMaterial(
   shared: SharedUniforms,
-  textures: { city: THREE.Texture; light: THREE.Texture; traces: THREE.Texture },
+  textures: { city: THREE.Texture; light: THREE.Texture; gloss: THREE.Texture; traces: THREE.Texture },
   extent: number,
 ): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
@@ -145,6 +145,7 @@ export function createGroundMaterial(
       ...shared,
       uCity: { value: textures.city },
       uLight: { value: textures.light },
+      uGloss: { value: textures.gloss },
       uTraces: { value: textures.traces },
       uExtent: { value: extent },
     },
@@ -160,6 +161,7 @@ export function createGroundMaterial(
       ${COMMON_GLSL}
       uniform sampler2D uCity;
       uniform sampler2D uLight;
+      uniform sampler2D uGloss;
       uniform sampler2D uTraces;
       uniform float uExtent;
       varying vec3 vWorld;
@@ -188,6 +190,13 @@ export function createGroundMaterial(
         lit = mix(lit, lit * 0.35 + mirror, puddle * 0.75);
         lit += mirror * 0.1 * (1.0 - puddle);
         lit += (light * 0.45 + vec3(0.015, 0.035, 0.025)) * ripple * (0.15 + puddle * 0.85);
+
+        // Streaks of reflected light, wobbling where the water is disturbed and
+        // broken up where the asphalt is rough.
+        vec2 wobble = vec2(vnoise(vec2(p.x * 2.6, p.y * 0.7 + uTime * 0.6)) - 0.5, 0.0) * 0.006;
+        vec3 gloss = texture2D(uGloss, ruv + wobble).rgb * inside;
+        float rough = 0.35 + 0.65 * vnoise(vec2(p.x * 5.0, p.y * 1.3));
+        lit += gloss * rough * (0.16 + puddle * 0.7) * (1.0 + ripple);
         return lit;
       }
 
@@ -370,6 +379,10 @@ export function createCityMaterial(shared: SharedUniforms): THREE.ShaderMaterial
           float big = step(4.0, vSize.x) * step(2.0, vSize.y);
           float ribs = mix(1.0, 0.72 + 0.28 * step(0.5, fract((vLocal.x + vLocal.z) * vSize.x * 2.2)), big * (1.0 - step(0.5, vNormal.y)));
           vec3 real = vTint * ribs * (ambientLight() * diffuse * 1.6 + vec3(0.045, 0.07, 0.055) * exp(-vWorld.y * 0.25));
+          // Wet paint and metal catch the sky: a soft sheen on anything facing up, a glint towards the moon.
+          vec3 view = normalize(cameraPosition - vWorld);
+          float glint = pow(max(dot(reflect(-MOON, vNormal), view), 0.0), 18.0);
+          real += vec3(0.06, 0.1, 0.08) * (max(vNormal.y, 0.0) * 0.55 + glint * 1.4) * (1.0 + uFlash * 6.0);
           col = mix(real, uColA * 0.16, code);
         } else {
           float blink = vSeed > 0.5 ? step(0.55, fract(uTime * 0.6 + vSeed * 7.0)) : 1.0;
@@ -607,6 +620,8 @@ export const GradeShader = {
     tDiffuse: { value: null as THREE.Texture | null },
     uTime: { value: 0 },
     uGlitch: { value: 0 },
+    uFocus: { value: 0 },
+    uHurt: { value: 0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -619,6 +634,8 @@ export const GradeShader = {
     uniform sampler2D tDiffuse;
     uniform float uTime;
     uniform float uGlitch;
+    uniform float uFocus;
+    uniform float uHurt;
     varying vec2 vUv;
 
     float hash(vec2 p) {
@@ -634,7 +651,9 @@ export const GradeShader = {
       float band = step(0.93, fract(sin(floor(uv.y * 46.0) * 91.7 + floor(uTime * 24.0) * 13.1) * 43758.5453));
       uv.x += band * uGlitch * 0.035;
 
-      vec2 fringe = c * (0.002 + uGlitch * 0.012) * (0.4 + d * 2.4);
+      // Focus pulls the edges of the frame outwards, as if time were stretching.
+      uv -= c * d * uFocus * 0.12;
+      vec2 fringe = c * (0.002 + uGlitch * 0.012 + uFocus * 0.01) * (0.4 + d * 2.4);
       vec3 col = vec3(
         texture2D(tDiffuse, uv + fringe).r,
         texture2D(tDiffuse, uv).g,
@@ -648,7 +667,10 @@ export const GradeShader = {
       col = max(col, 0.0);
       col = pow(col, vec3(1.06));
 
-      col *= 1.0 - d * 0.95;
+      col *= 1.0 - d * (0.95 + uFocus * 1.1);
+      col = mix(col, col * vec3(0.72, 1.12, 0.8) * 1.12, uFocus * 0.7);
+      // Taking damage: red closes in from the corners.
+      col = mix(col, vec3(0.45, 0.02, 0.02) + col * vec3(1.0, 0.35, 0.35), clamp(uHurt * d * d * 6.0, 0.0, 0.7));
       col += (hash(gl_FragCoord.xy) - 0.5) * 0.016;
 
       gl_FragColor = vec4(max(col, 0.0), 1.0);
