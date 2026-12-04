@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
@@ -17,16 +18,22 @@ import {
   padPosition,
   type NodeId,
 } from './config';
-import { createGlyphAtlas, type SharedUniforms } from './shaders';
+import { GradeShader, createGlyphAtlas, type SharedUniforms } from './shaders';
 import { createAvatar, type Avatar } from './player';
 import {
+  createBillboards,
+  createCity,
+  createCityTexture,
   createGround,
+  createLampCones,
   createLandmark,
+  createLightTexture,
   createPackets,
-  createRoadTexture,
+  createRain,
   createShards,
-  createTowers,
+  createTraceTexture,
   type Box2,
+  type CoreSign,
   type Landmark,
   type Shards,
 } from './world';
@@ -37,6 +44,8 @@ export interface WorldEvents {
   /** The player stepped on an access pad or pressed the interact key on a plaza. */
   onAccess: (id: NodeId) => void;
   onShard: (collected: number, total: number) => void;
+  /** Lightning just struck somewhere over the city. */
+  onThunder: () => void;
 }
 
 export interface WorldOptions {
@@ -44,6 +53,8 @@ export interface WorldOptions {
   shards: number[];
   projectCount: number;
   skillLevels: number[];
+  /** The stack written on the billboards and around the spawn plaza. */
+  core: CoreSign[];
   /** Force a quality tier (0 best … 3 lightest) instead of adapting to the frame rate. */
   quality?: number;
 }
@@ -55,13 +66,17 @@ export interface MinimapState {
   taken: boolean[];
 }
 
-const BG = 0x020807;
+const BG = 0x050b08;
 const PLAYER_RADIUS = 0.7;
 const WALK_SPEED = 9.5;
 const SPRINT_SPEED = 15.5;
 const FOV = 40;
-const ELEVATION = THREE.MathUtils.degToRad(52);
+const ELEVATION = THREE.MathUtils.degToRad(51);
 const CAMERA_DIR = new THREE.Vector3(0, Math.sin(ELEVATION), Math.cos(ELEVATION));
+/** Radius of the "real" world when everything is code, and when everything is real. */
+const ALL_CODE = -12;
+const ALL_REAL = 600;
+const WAVE_SECONDS = 2.1;
 
 const QUALITY = [
   { pixelRatio: 1.5, bloom: true },
@@ -83,7 +98,7 @@ const MOVE_KEYS: Record<string, [number, number]> = {
 
 export class MatrixWorld {
   static async create(container: HTMLElement, events: WorldEvents, options: WorldOptions): Promise<MatrixWorld> {
-    // The labels and floor lettering are drawn on canvases, so the site's mono font must be loaded first.
+    // Signs, labels and road lettering are drawn on canvases, so the site's mono font must be loaded first.
     const cssFont = getComputedStyle(document.documentElement).getPropertyValue('--font-jetbrains').trim();
     const fontFamily = cssFont ? `${cssFont}, ui-monospace, monospace` : 'ui-monospace, monospace';
     try {
@@ -102,8 +117,11 @@ export class MatrixWorld {
   private readonly camera = new THREE.PerspectiveCamera(FOV, 1, 0.5, 400);
   private readonly composer: EffectComposer;
   private readonly bloom: UnrealBloomPass;
+  private readonly grade: ShaderPass;
   private readonly shared: SharedUniforms;
   private readonly fog: THREE.Fog;
+  private readonly sky: THREE.HemisphereLight;
+  private readonly playerLight: THREE.PointLight;
 
   private readonly avatar: Avatar;
   private readonly landmarks: Landmark[] = [];
@@ -137,6 +155,13 @@ export class MatrixWorld {
   private focus: { id: NodeId; panelFraction: number } | null = null;
   private near: NodeId | null = null;
   private readonly armed = new Map<NodeId, boolean>();
+
+  // The world starts as raw code; "jacking in" lets reality spread out from the player.
+  private code = true;
+  private realR = ALL_CODE;
+  private wave: { toReal: boolean; t: number } | null = null;
+  private flashAge = 10;
+  private nextFlash = 18;
 
   private time = 0;
   private last = 0;
@@ -174,28 +199,45 @@ export class MatrixWorld {
     this.scene.background = new THREE.Color(BG);
     this.fog = new THREE.Fog(BG, 60, 135);
     this.scene.fog = this.fog;
-    this.scene.add(new THREE.HemisphereLight(0xb8fff0, 0x06211c, 1.3));
-    const sun = new THREE.DirectionalLight(0xffffff, 1.6);
-    sun.position.set(6, 14, 9);
-    this.scene.add(sun);
+    // Moonlight through rain cloud: dim, cool, slightly green.
+    this.sky = new THREE.HemisphereLight(0xa8e6c1, 0x0a120e, 0.75);
+    this.scene.add(this.sky);
+    const moon = new THREE.DirectionalLight(0xcfeedd, 1.15);
+    moon.position.set(-8, 14, 10);
+    this.scene.add(moon);
+    // A little light travels with the player, as if every lamp they pass were theirs.
+    this.playerLight = new THREE.PointLight(0xd4ffe2, 30, 13, 2);
+    this.scene.add(this.playerLight);
 
     const accent = new THREE.Color(BASE_COLOR);
     this.shared = {
       uTime: { value: 0 },
       uGlyphs: { value: createGlyphAtlas() },
       uPlayer: { value: this.pos },
-      uColA: { value: new THREE.Color('#17c9a4') },
-      uColB: { value: new THREE.Color('#d2fff3') },
+      uWaveCenter: { value: new THREE.Vector3(SPAWN.x, 0, SPAWN.z) },
+      uRealR: { value: ALL_CODE },
+      uFlash: { value: 0 },
+      uColA: { value: new THREE.Color('#12d968') },
+      uColB: { value: new THREE.Color('#d6ffe2') },
       uFogColor: { value: new THREE.Color(BG) },
       uFogNear: { value: 60 },
       uFogFar: { value: 135 },
     };
 
-    const roads = createRoadTexture(fontFamily);
-    this.scene.add(createGround(this.shared, roads));
-    const towers = createTowers(this.shared);
-    this.scene.add(towers.mesh);
-    this.colliders = towers.colliders;
+    this.scene.add(
+      createGround(this.shared, {
+        city: createCityTexture(fontFamily, options.core),
+        light: createLightTexture(),
+        traces: createTraceTexture(fontFamily),
+      }),
+    );
+    const city = createCity(this.shared);
+    this.scene.add(city.mesh);
+    const billboards = createBillboards(options.core, fontFamily);
+    this.scene.add(billboards.group);
+    this.colliders = [...city.colliders, ...billboards.colliders];
+    this.scene.add(createLampCones(this.shared));
+    this.scene.add(createRain(this.shared, coarse ? 900 : 1700));
 
     for (const node of NODES) {
       const landmark = createLandmark(node, this.shared, fontFamily, {
@@ -240,8 +282,10 @@ export class MatrixWorld {
     const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: coarse ? 0 : 4 });
     this.composer = new EffectComposer(this.renderer, target);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.55, 0.5, 0.26);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.5, 0.5, 0.45);
     this.composer.addPass(this.bloom);
+    this.grade = new ShaderPass(GradeShader);
+    this.composer.addPass(this.grade);
     this.composer.addPass(new OutputPass());
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
@@ -268,6 +312,21 @@ export class MatrixWorld {
   enter(): void {
     this.entered = true;
     this.inputEnabled = true;
+  }
+
+  /**
+   * Switch between the rain-soaked city (false) and the code underneath it (true).
+   * The change spreads from, or closes in on, wherever the player is standing.
+   */
+  setCodeView(code: boolean): void {
+    if (this.code === code) return;
+    this.code = code;
+    this.wave = { toReal: !code, t: 0 };
+    this.shared.uWaveCenter.value.copy(this.pos);
+  }
+
+  get codeView(): boolean {
+    return this.code;
   }
 
   setInputEnabled(enabled: boolean): void {
@@ -344,10 +403,15 @@ export class MatrixWorld {
         for (const value of Object.values(material as unknown as Record<string, unknown>)) {
           if (value instanceof THREE.Texture) value.dispose();
         }
+        const uniforms = (material as THREE.ShaderMaterial).uniforms;
+        if (uniforms) {
+          for (const uniform of Object.values(uniforms)) {
+            if (uniform.value instanceof THREE.Texture) uniform.value.dispose();
+          }
+        }
         material.dispose();
       }
     });
-    this.shared.uGlyphs.value.dispose();
     this.composer.dispose();
     this.renderer.dispose();
     canvas.remove();
@@ -553,6 +617,7 @@ export class MatrixWorld {
     this.avatar.group.position.copy(this.pos);
     this.avatar.group.rotation.y = this.heading;
     this.avatar.update(this.time, dt, Math.min(1, speedNow / SPRINT_SPEED));
+    this.playerLight.position.set(this.pos.x + 0.6, 3.6, this.pos.z + 2.2);
 
     // Shards.
     for (let i = 0; i < SHARD_POSITIONS.length; i++) {
@@ -560,7 +625,7 @@ export class MatrixWorld {
       const [sx, sz] = SHARD_POSITIONS[i];
       if (Math.hypot(this.pos.x - sx, this.pos.z - sz) < 1.35) {
         this.shards.take(i);
-        this.burst(sx, sz, 0xd8fff4);
+        this.burst(sx, sz, 0xd8ffe6);
         this.events.onShard(this.shards.taken.filter(Boolean).length, SHARD_POSITIONS.length);
       }
     }
@@ -585,6 +650,35 @@ export class MatrixWorld {
       this.near = near;
       this.events.onNear(near);
     }
+  }
+
+  /** Advance the code/real front and the weather. Returns how hard the picture should glitch (0…1). */
+  private updateAtmosphere(dt: number): number {
+    let glitch = 0;
+    if (this.wave) {
+      this.wave.t = Math.min(1, this.wave.t + dt / WAVE_SECONDS);
+      const k = this.wave.toReal ? this.wave.t : 1 - this.wave.t;
+      this.realR = -2 + 240 * Math.pow(k, 2.4);
+      glitch = Math.sin(Math.PI * this.wave.t);
+      if (this.wave.t >= 1) {
+        this.realR = this.wave.toReal ? ALL_REAL : ALL_CODE;
+        this.wave = null;
+      }
+    }
+    this.shared.uRealR.value = this.realR;
+
+    // Lightning: only over the real city, never while a panel is being read.
+    this.flashAge += dt;
+    if (!this.code && !this.wave && !this.focus && this.entered && this.time > this.nextFlash) {
+      this.nextFlash = this.time + 16 + Math.random() * 26;
+      this.flashAge = 0;
+      this.events.onThunder();
+    }
+    const a = this.flashAge;
+    const flash = a > 0.9 ? 0 : Math.max(Math.exp(-a * 16), a > 0.17 ? 0.75 * Math.exp(-(a - 0.17) * 12) : 0);
+    this.shared.uFlash.value = flash;
+    this.sky.intensity = 0.75 + flash * 3.5;
+    return glitch;
   }
 
   private updateCamera(dt: number): void {
@@ -631,6 +725,7 @@ export class MatrixWorld {
     this.shared.uTime.value = this.time;
 
     this.step(dt);
+    const glitch = this.updateAtmosphere(dt);
     this.updateCamera(dt);
 
     for (const landmark of this.landmarks) landmark.update(this.time, dt);
@@ -653,8 +748,9 @@ export class MatrixWorld {
       if (b.life <= 0) b.mesh.visible = false;
     }
 
-    if (QUALITY[this.tier].bloom) this.composer.render(dt);
-    else this.renderer.render(this.scene, this.camera);
+    this.grade.uniforms.uTime.value = this.time;
+    this.grade.uniforms.uGlitch.value = glitch;
+    this.composer.render(dt);
 
     this.watchFrameRate(raw);
   };
@@ -685,6 +781,7 @@ export class MatrixWorld {
     const height = Math.max(1, this.container.clientHeight);
     const quality = QUALITY[this.tier];
     const pixelRatio = Math.min(window.devicePixelRatio || 1, quality.pixelRatio);
+    this.bloom.enabled = quality.bloom;
     this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(width, height, false);
     this.composer.setPixelRatio(pixelRatio);

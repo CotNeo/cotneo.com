@@ -5,6 +5,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { FaEnvelope, FaExternalLinkAlt, FaGithub, FaLinkedin } from 'react-icons/fa';
 import {
   certificates,
+  coreStack,
   currentFocus,
   education,
   experience,
@@ -37,6 +38,23 @@ const Chips = ({ items }: { items: readonly string[] }) => (
   </div>
 );
 
+/** The stack to lead with — the same six names that are on the billboards outside. */
+const CoreStack = () => (
+  <div className="mb-7 grid grid-cols-1 gap-2 sm:grid-cols-2">
+    {coreStack.map((skill, i) => (
+      <div key={skill.name} className="rounded-md border border-accent/40 bg-accent/[0.06] px-3.5 py-3">
+        <p className="flex items-baseline justify-between gap-2">
+          <span className="font-mono text-lg font-bold uppercase tracking-[0.06em] text-white [text-shadow:0_0_16px_rgba(61,255,139,0.55)]">
+            {skill.name}
+          </span>
+          <span className="font-mono text-[10px] text-accent">0{i + 1}</span>
+        </p>
+        <p className="mt-0.5 text-[13px] leading-snug text-mist">{skill.detail}</p>
+      </div>
+    ))}
+  </div>
+);
+
 const AboutPanel = () => (
   <div>
     <div className="flex items-center gap-4">
@@ -62,6 +80,9 @@ const AboutPanel = () => (
       <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
       {site.availability}
     </p>
+
+    <Heading>Core stack</Heading>
+    <CoreStack />
 
     <Heading>Currently focused on</Heading>
     <ul className="space-y-1.5 text-sm text-fog">
@@ -176,6 +197,7 @@ const levelStyle: Record<SkillLevel, string> = {
 
 const SkillsPanel = () => (
   <div>
+    <CoreStack />
     <div className="flex flex-wrap gap-x-4 gap-y-1.5 font-mono text-[11px] text-mist">
       {(Object.keys(skillLevels) as SkillLevel[]).map((level) => (
         <span key={level} className="inline-flex items-center gap-1.5">

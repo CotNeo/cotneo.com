@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 
 /**
- * The avatar: a long dark coat, glowing glasses. Built from primitives so it
- * needs no assets; lit by the scene lights so it reads as a solid figure
- * against the flat neon of the city.
+ * The avatar: a figure in a long black coat and dark glasses, built from
+ * primitives so it needs no assets. Lit by the scene lights, so the wet
+ * leather picks up highlights from whatever it walks past.
  */
 export interface Avatar {
   group: THREE.Group;
@@ -14,94 +14,107 @@ export interface Avatar {
 
 export function createAvatar(accent: THREE.Color): Avatar {
   const group = new THREE.Group();
-  group.scale.setScalar(1.45);
   const body = new THREE.Group();
+  body.scale.setScalar(1.42);
   group.add(body);
 
-  const coatMat = new THREE.MeshStandardMaterial({ color: 0x10211e, roughness: 0.5, metalness: 0.3 });
-  const darkMat = new THREE.MeshStandardMaterial({ color: 0x060b0a, roughness: 0.7 });
-  const skinMat = new THREE.MeshStandardMaterial({ color: 0xc9a182, roughness: 0.8 });
-  const neon = new THREE.MeshBasicMaterial({ color: accent });
-  const edgeMat = new THREE.LineBasicMaterial({ color: accent, transparent: true, opacity: 0.9 });
+  const leather = new THREE.MeshStandardMaterial({ color: 0x0a0c0b, roughness: 0.32, metalness: 0.35, side: THREE.DoubleSide });
+  const cloth = new THREE.MeshStandardMaterial({ color: 0x08090a, roughness: 0.8 });
+  const boot = new THREE.MeshStandardMaterial({ color: 0x050505, roughness: 0.35, metalness: 0.3 });
+  const skin = new THREE.MeshStandardMaterial({ color: 0xc79a78, roughness: 0.75 });
+  const hairMat = new THREE.MeshStandardMaterial({ color: 0x0b0908, roughness: 0.6 });
+  const lens = new THREE.MeshStandardMaterial({ color: 0x020403, roughness: 0.08, metalness: 0.9, emissive: 0x0c3a20, emissiveIntensity: 0.9 });
 
-  const legGeo = new THREE.BoxGeometry(0.2, 0.86, 0.22);
-  legGeo.translate(0, -0.43, 0);
-  const legs = [-0.15, 0.15].map((x) => {
-    const leg = new THREE.Mesh(legGeo, darkMat);
-    leg.position.set(x, 0.86, 0);
+  // Legs with boots; each pivots at the hip.
+  const legs = [-0.13, 0.13].map((x) => {
+    const leg = new THREE.Group();
+    leg.position.set(x, 0.9, 0);
+    const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.095, 0.62, 4, 10), cloth);
+    shin.position.y = -0.42;
+    leg.add(shin);
+    const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.14, 0.34), boot);
+    shoe.position.set(0, -0.83, 0.06);
+    leg.add(shoe);
     body.add(leg);
     return leg;
   });
 
-  // Coat: narrow at the shoulders, flaring out to the hem.
-  const coatGeo = new THREE.CylinderGeometry(0.3, 0.6, 1.25, 10, 1, true);
-  const coat = new THREE.Mesh(coatGeo, coatMat);
-  coat.material.side = THREE.DoubleSide;
-  coat.position.y = 0.98;
+  // Torso under the coat.
+  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.21, 0.42, 4, 12), cloth);
+  torso.position.y = 1.32;
+  body.add(torso);
+
+  // The coat: fitted at the chest, falling to the calves, open at the front.
+  const coat = new THREE.Group();
+  coat.position.y = 1.62;
   body.add(coat);
-  // Seams of light down the coat, so the figure reads from far above.
-  coat.add(new THREE.LineSegments(new THREE.EdgesGeometry(coatGeo, 30), new THREE.LineBasicMaterial({ color: accent, transparent: true, opacity: 0.55 })));
-  const hem = new THREE.Mesh(new THREE.TorusGeometry(0.6, 0.022, 6, 28), neon);
-  hem.rotation.x = Math.PI / 2;
-  hem.position.y = -0.62;
-  coat.add(hem);
-  const seam = new THREE.Mesh(new THREE.BoxGeometry(0.03, 1.2, 0.03), neon);
-  seam.position.set(0, 0, 0.46);
-  seam.rotation.x = -0.24;
-  coat.add(seam);
+  const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.255, 0.27, 0.62, 16, 1, true, 0.22, Math.PI * 2 - 0.44), leather);
+  upper.position.y = -0.31;
+  coat.add(upper);
+  const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.46, 0.92, 16, 1, true, 0.3, Math.PI * 2 - 0.6), leather);
+  skirt.position.y = -1.08;
+  coat.add(skirt);
+  const shoulders = new THREE.Mesh(new THREE.CapsuleGeometry(0.13, 0.42, 4, 10), leather);
+  shoulders.rotation.z = Math.PI / 2;
+  shoulders.position.y = -0.06;
+  coat.add(shoulders);
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.19, 0.17, 12, 1, true, 0.7, Math.PI * 2 - 1.4), leather);
+  collar.position.y = 0.1;
+  coat.add(collar);
 
-  const shoulders = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.26, 0.38), coatMat);
-  shoulders.position.y = 1.62;
-  body.add(shoulders);
-  shoulders.add(new THREE.LineSegments(new THREE.EdgesGeometry(shoulders.geometry), edgeMat));
-
-  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.26, 0.16, 8, 1, true), coatMat);
-  collar.position.y = 1.78;
-  body.add(collar);
-
-  const armGeo = new THREE.BoxGeometry(0.17, 0.82, 0.19);
-  armGeo.translate(0, -0.38, 0);
-  const arms = [-0.47, 0.47].map((x) => {
-    const arm = new THREE.Mesh(armGeo, coatMat);
-    arm.position.set(x, 1.7, 0);
+  const arms = [-0.36, 0.36].map((x) => {
+    const arm = new THREE.Group();
+    arm.position.set(x, 1.56, 0);
+    const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.6, 4, 8), leather);
+    sleeve.position.y = -0.36;
+    arm.add(sleeve);
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.068, 10, 8), skin);
+    hand.position.y = -0.76;
+    arm.add(hand);
     body.add(arm);
     return arm;
   });
 
   const head = new THREE.Group();
-  head.position.y = 2.02;
+  head.position.y = 1.93;
   body.add(head);
-  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.25, 18, 14), skinMat);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.08, 0.14, 10), skin);
+  neck.position.y = -0.17;
+  head.add(neck);
+  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.17, 20, 16), skin);
+  skull.scale.set(0.92, 1.08, 1);
   head.add(skull);
-  const hair = new THREE.Mesh(new THREE.SphereGeometry(0.265, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.52), darkMat);
-  hair.rotation.x = -0.28;
+  const hair = new THREE.Mesh(new THREE.SphereGeometry(0.182, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.55), hairMat);
+  hair.scale.set(0.94, 1.06, 1.02);
+  hair.rotation.x = -0.32;
+  hair.position.y = 0.012;
   head.add(hair);
-  // The glasses — the whole point of the character.
-  for (const x of [-0.105, 0.105]) {
-    const lens = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.085, 0.03), neon);
-    lens.position.set(x, 0.025, 0.235);
-    head.add(lens);
+  // The glasses.
+  for (const x of [-0.068, 0.068]) {
+    const glass = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.05, 0.02), lens);
+    glass.position.set(x, 0.022, 0.158);
+    head.add(glass);
   }
-  const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.022, 0.03), neon);
-  bridge.position.set(0, 0.05, 0.225);
+  const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.014, 0.02), lens);
+  bridge.position.set(0, 0.04, 0.15);
   head.add(bridge);
 
-  // Floor glow under the feet.
-  const under = new THREE.Mesh(
-    new THREE.RingGeometry(0.62, 0.78, 40).rotateX(-Math.PI / 2),
-    new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.85, depthWrite: false, blending: THREE.AdditiveBlending }),
+  // Contact shadow and a faint marker ring, so the figure never gets lost in the dark.
+  const shadow = new THREE.Mesh(
+    new THREE.CircleGeometry(0.8, 28).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.5, depthWrite: false }),
   );
-  under.position.y = 0.05;
-  group.add(under);
-  const pool = new THREE.Mesh(
-    new THREE.CircleGeometry(0.62, 32).rotateX(-Math.PI / 2),
-    new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.12, depthWrite: false, blending: THREE.AdditiveBlending }),
+  shadow.position.y = 0.03;
+  group.add(shadow);
+  const marker = new THREE.Mesh(
+    new THREE.RingGeometry(0.86, 0.93, 48).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.5, depthWrite: false, blending: THREE.AdditiveBlending }),
   );
-  pool.position.y = 0.04;
-  group.add(pool);
+  marker.position.y = 0.05;
+  group.add(marker);
 
   const aura = new THREE.Mesh(
-    new THREE.RingGeometry(0.95, 1.08, 6).rotateX(-Math.PI / 2),
+    new THREE.RingGeometry(1.1, 1.22, 6).rotateX(-Math.PI / 2),
     new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, depthWrite: false, blending: THREE.AdditiveBlending }),
   );
   aura.position.y = 0.06;
@@ -116,21 +129,24 @@ export function createAvatar(accent: THREE.Color): Avatar {
       aura.visible = on;
     },
     update: (time, dt, speed01) => {
-      stride += dt * (4 + speed01 * 9) * Math.min(1, speed01 * 4);
-      const swing = Math.sin(stride) * 0.75 * Math.min(1, speed01 * 3);
+      const moving = Math.min(1, speed01 * 3.5);
+      stride += dt * (4.5 + speed01 * 9) * moving;
+      const swing = Math.sin(stride) * 0.7 * moving;
       legs[0].rotation.x = swing;
       legs[1].rotation.x = -swing;
-      arms[0].rotation.x = -swing * 0.8;
-      arms[1].rotation.x = swing * 0.8;
-      arms[0].rotation.z = -0.1;
-      arms[1].rotation.z = 0.1;
-      lean += (speed01 * 0.2 - lean) * Math.min(1, dt * 8);
+      arms[0].rotation.x = -swing * 0.7;
+      arms[1].rotation.x = swing * 0.7;
+      arms[0].rotation.z = -0.08;
+      arms[1].rotation.z = 0.08;
+      lean += (speed01 * 0.22 - lean) * Math.min(1, dt * 8);
       body.rotation.x = lean;
-      body.position.y = Math.abs(Math.sin(stride)) * 0.07 * Math.min(1, speed01 * 3) + (speed01 < 0.05 ? Math.sin(time * 2) * 0.015 : 0);
-      // The coat tail trails behind when moving.
-      coat.rotation.x = -lean * 1.2 + Math.sin(stride * 2) * 0.04 * speed01;
-      coat.scale.set(1 + speed01 * 0.06, 1, 1 + speed01 * 0.16);
-      under.scale.setScalar(1 + Math.sin(time * 4) * 0.05);
+      body.position.y = Math.abs(Math.sin(stride)) * 0.05 * moving + (moving < 0.05 ? Math.sin(time * 1.8) * 0.008 : 0);
+      // The coat tail streams out behind when running and sways with each step.
+      skirt.rotation.x = -lean * 1.5 - Math.abs(Math.sin(stride)) * 0.06 * moving;
+      skirt.scale.set(1 + speed01 * 0.08, 1, 1 + speed01 * 0.3);
+      skirt.position.z = -speed01 * 0.1;
+      head.rotation.x = -lean * 0.6;
+      marker.material.opacity = 0.34 + Math.sin(time * 3) * 0.1;
       aura.rotation.y = time * 1.2;
     },
   };

@@ -5,6 +5,9 @@
 export class GameAudio {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  private rain: GainNode | null = null;
+  private drone: GainNode | null = null;
+  private noise: AudioBuffer | null = null;
   private muted = false;
 
   start(): void {
@@ -24,9 +27,30 @@ export class GameAudio {
     this.master.gain.value = this.muted ? 0 : 1;
     this.master.connect(ctx.destination);
 
+    // Two seconds of white noise, reused for the rain and for thunder.
+    this.noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+    const samples = this.noise.getChannelData(0);
+    for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+
+    // Rain: the noise loop, band-passed. Silent until the world turns real.
+    const source = ctx.createBufferSource();
+    source.buffer = this.noise;
+    source.loop = true;
+    const high = ctx.createBiquadFilter();
+    high.type = 'highpass';
+    high.frequency.value = 700;
+    const low = ctx.createBiquadFilter();
+    low.type = 'lowpass';
+    low.frequency.value = 6500;
+    this.rain = ctx.createGain();
+    this.rain.gain.value = 0;
+    source.connect(high).connect(low).connect(this.rain).connect(this.master);
+    source.start();
+
     // Ambient bed: two detuned low oscillators through a slowly breathing low-pass.
     const bed = ctx.createGain();
-    bed.gain.value = 0.045;
+    this.drone = bed;
+    bed.gain.value = 0.05;
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
     filter.frequency.value = 220;
@@ -57,6 +81,46 @@ export class GameAudio {
     }
   }
 
+  /** 1: the rainy street · 0: inside the code, where there is only the hum. */
+  setReal(real: boolean): void {
+    if (!this.ctx || !this.rain || !this.drone) return;
+    const t = this.ctx.currentTime;
+    this.rain.gain.setTargetAtTime(real ? 0.085 : 0, t, 0.5);
+    this.drone.gain.setTargetAtTime(real ? 0.022 : 0.06, t, 0.5);
+  }
+
+  /** The world being rewritten: a rising or falling sweep with a noisy tail. */
+  shift(toReal: boolean): void {
+    if (toReal) {
+      this.tone(60, 900, 1.3, 0.06, 'sawtooth');
+      this.tone(1800, 240, 1.1, 0.035, 'sine', 0.2);
+    } else {
+      this.tone(900, 50, 1.2, 0.06, 'sawtooth');
+      this.tone(200, 2400, 0.9, 0.03, 'sine', 0.15);
+    }
+  }
+
+  thunder(): void {
+    if (!this.ctx || !this.master || !this.noise || this.muted) return;
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime + 0.25 + Math.random() * 0.9;
+    const source = ctx.createBufferSource();
+    source.buffer = this.noise;
+    source.loop = true;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(260, t0);
+    filter.frequency.exponentialRampToValueAtTime(60, t0 + 2.6);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.exponentialRampToValueAtTime(0.5, t0 + 0.08);
+    gain.gain.exponentialRampToValueAtTime(0.16, t0 + 0.7);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 3);
+    source.connect(filter).connect(gain).connect(this.master);
+    source.start(t0);
+    source.stop(t0 + 3.1);
+  }
+
   suspend(): void {
     void this.ctx?.suspend();
   }
@@ -69,6 +133,9 @@ export class GameAudio {
     void this.ctx?.close();
     this.ctx = null;
     this.master = null;
+    this.rain = null;
+    this.drone = null;
+    this.noise = null;
   }
 
   private tone(from: number, to: number, duration: number, volume: number, type: OscillatorType = 'sine', delay = 0): void {

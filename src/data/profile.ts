@@ -29,6 +29,25 @@ export const socials = [
   { name: 'Email', href: 'mailto:furkanaliakar@gmail.com', id: 'email' },
 ] as const;
 
+/**
+ * The stack to lead with. Shown first wherever the profile is summarised, and
+ * written across the billboards of the /matrix city.
+ */
+export interface CoreSkill {
+  name: string;
+  /** Second line under the name. */
+  detail: string;
+}
+
+export const coreStack: CoreSkill[] = [
+  { name: 'Zebra', detail: 'Handheld terminals · ZPL / EPL label printing' },
+  { name: 'Logistics', detail: 'Shipment, invoicing and barcode flows in production' },
+  { name: 'Android', detail: 'Native apps in Java and Kotlin' },
+  { name: 'C#', detail: '.NET 8 Web APIs behind the mobile clients' },
+  { name: 'PL/SQL', detail: 'Oracle procedures and packages' },
+  { name: 'Rust', detail: 'Systems programming, memory-safe by default' },
+];
+
 export interface ExperienceEntry {
   role: string;
   org: string;
@@ -207,7 +226,9 @@ export const skillGroups: SkillGroup[] = [
       { name: 'Java', level: 'Production' },
       { name: 'C#', level: 'Production' },
       { name: 'SQL / PL/SQL', level: 'Production' },
+      { name: 'Kotlin', level: 'Project' },
       { name: 'Python', level: 'Project' },
+      { name: 'Rust', level: 'Learning' },
     ],
   },
   {
@@ -242,6 +263,7 @@ export const skillGroups: SkillGroup[] = [
     blurb: 'Native Android in the field, React Native for product work.',
     skills: [
       { name: 'Native Android (Java)', level: 'Production' },
+      { name: 'Android with Kotlin', level: 'Project' },
       { name: 'React Native CLI', level: 'Production' },
       { name: 'Retrofit / HTTP clients', level: 'Production' },
       { name: 'Deep linking', level: 'Production' },

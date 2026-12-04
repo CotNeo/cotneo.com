@@ -33,11 +33,11 @@ const Minimap = ({ world, visited, size }: MinimapProps) => {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, size, size);
 
-      ctx.strokeStyle = 'rgba(45, 212, 191, 0.16)';
+      ctx.strokeStyle = 'rgba(61, 255, 139, 0.16)';
       ctx.lineWidth = 1;
       ctx.strokeRect(at(-WORLD_LIMIT), at(-WORLD_LIMIT), WORLD_LIMIT * 2 * k, WORLD_LIMIT * 2 * k);
 
-      ctx.strokeStyle = 'rgba(45, 212, 191, 0.42)';
+      ctx.strokeStyle = 'rgba(61, 255, 139, 0.42)';
       ctx.lineWidth = 1.2;
       ctx.lineJoin = 'round';
       for (const road of ALL_ROADS) {
@@ -47,7 +47,7 @@ const Minimap = ({ world, visited, size }: MinimapProps) => {
       }
 
       if (state) {
-        ctx.fillStyle = 'rgba(216, 255, 244, 0.8)';
+        ctx.fillStyle = 'rgba(216, 255, 230, 0.8)';
         SHARD_POSITIONS.forEach(([x, z], i) => {
           if (!state.taken[i]) ctx.fillRect(at(x) - 1, at(z) - 1, 2, 2);
         });
@@ -69,7 +69,7 @@ const Minimap = ({ world, visited, size }: MinimapProps) => {
         ctx.translate(at(state.x), at(state.z));
         ctx.rotate(-state.heading);
         ctx.fillStyle = '#ffffff';
-        ctx.shadowColor = '#2dd4bf';
+        ctx.shadowColor = '#3dff8b';
         ctx.shadowBlur = 6;
         ctx.beginPath();
         ctx.moveTo(0, 6);

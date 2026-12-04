@@ -29,7 +29,7 @@ export const NODES: NodeDef[] = [
     label: 'About',
     landmark: 'Identity Core',
     hint: 'Who is behind this construct',
-    color: '#2dd4bf',
+    color: '#3dff8b',
     x: -48,
     z: 2,
   },
@@ -59,7 +59,7 @@ export const NODES: NodeDef[] = [
     label: 'Skills',
     landmark: 'Stack Equalizer',
     hint: 'Languages, frameworks, hardware integrations',
-    color: '#4ade80',
+    color: '#f472b6',
     x: 34,
     z: -34,
   },
@@ -77,9 +77,9 @@ export const NODES: NodeDef[] = [
     id: 'contact',
     index: '06',
     label: 'Contact',
-    landmark: 'Signal Tower',
-    hint: 'Open a channel',
-    color: '#fb7185',
+    landmark: 'The Phone Booth',
+    hint: 'Pick up — open a channel',
+    color: '#ff5252',
     x: 30,
     z: 38,
   },
@@ -105,6 +105,9 @@ export const WORLD_LIMIT = 64;
 export const MAP_EXTENT = 80;
 
 export const PLAZA_RADIUS = 8;
+/** Streets: asphalt from the centre line out to ROAD_HALF, pavement out to SIDEWALK_HALF. */
+export const ROAD_HALF = 3.2;
+export const SIDEWALK_HALF = 4.9;
 export const SPAWN_RADIUS = 6;
 /** Solid core of every landmark. */
 export const LANDMARK_RADIUS = 4;
@@ -112,7 +115,7 @@ export const LANDMARK_RADIUS = 4;
 export const PAD_DISTANCE = 6.1;
 export const PAD_RADIUS = 1.45;
 
-export const BASE_COLOR = '#2dd4bf';
+export const BASE_COLOR = '#3dff8b';
 
 export type Pt = [number, number];
 
@@ -288,4 +291,62 @@ export const SHARD_POSITIONS: Pt[] = (() => {
   }
   out.push([-58, -52], [58, -52], [0, 58]);
   return out;
+})();
+
+/** Billboards carrying the core stack, placed in the wedges between the streets around the spawn. */
+export const BILLBOARD_SIZE = { width: 8, height: 3.5 };
+export const BILLBOARD_POSITIONS: Pt[] = [
+  [-17.5, -5.6],
+  [17.5, -5.6],
+  [-11.5, 10.5],
+  [11.5, 10.5],
+  [-9.3, -20.6],
+  [9.3, -20.6],
+];
+
+/** Container yard next to the Experience plaza: [x, z, stack height]. */
+export const CONTAINER_STACKS: [number, number, number][] = [
+  [-44.5, -43.2, 2],
+  [-51.3, -43.2, 1],
+  [-44.5, -46.4, 3],
+  [-51.3, -46.4, 2],
+  [-44.5, -49.6, 1],
+  [-51.3, -49.6, 2],
+];
+export const CONTAINER_SIZE = { length: 6.1, height: 2.6, width: 2.45 };
+
+export interface Lamp {
+  /** Foot of the post. */
+  x: number;
+  z: number;
+  /** Where the lamp head hangs — over the edge of the street. */
+  hx: number;
+  hz: number;
+}
+
+/** Street lamps: every dozen metres along each street, alternating sides. */
+export const LAMPS: Lamp[] = (() => {
+  const lamps: Lamp[] = [];
+  const offset = SIDEWALK_HALF - 0.6;
+  for (const road of ALL_ROADS) {
+    const length = polylineLength(road);
+    let side = 1;
+    for (let d = 7; d < length - 4; d += 12) {
+      const [ax, az] = pointAlong(road, d - 0.5);
+      const [bx, bz] = pointAlong(road, d + 0.5);
+      const len = Math.hypot(bx - ax, bz - az) || 1;
+      const nx = (-(bz - az) / len) * side;
+      const nz = ((bx - ax) / len) * side;
+      const [cx, cz] = pointAlong(road, d);
+      const x = cx + nx * offset;
+      const z = cz + nz * offset;
+      side = -side;
+      if (Math.hypot(x - SPAWN.x, z - SPAWN.z) < SPAWN_RADIUS + 2.5) continue;
+      if (NODES.some((n) => Math.hypot(x - n.x, z - n.z) < PLAZA_RADIUS + 1.2)) continue;
+      if (distanceToRoads(x, z) < offset - 0.3) continue;
+      if (lamps.some((l) => Math.hypot(l.x - x, l.z - z) < 5)) continue;
+      lamps.push({ x, z, hx: cx + nx * (offset - 1.5), hz: cz + nz * (offset - 1.5) });
+    }
+  }
+  return lamps;
 })();
