@@ -5,10 +5,21 @@ import * as THREE from 'three';
  * primitives so it needs no assets. Lit by the scene lights, so the wet
  * leather picks up highlights from whatever it walks past.
  */
+export interface AvatarPose {
+  /** 0 = not striking, otherwise progress through the swing (0…1). */
+  strike: number;
+  /** The third blow of a combo is a kick rather than a punch. */
+  heavy: boolean;
+  /** 1 while dashing. */
+  dodge: number;
+  /** 0…1 as the figure drops after running out of health. */
+  down: number;
+}
+
 export interface Avatar {
   group: THREE.Group;
   /** speed01: 0 standing still … 1 sprinting. */
-  update: (time: number, dt: number, speed01: number) => void;
+  update: (time: number, dt: number, speed01: number, pose: AvatarPose) => void;
   setAura: (on: boolean) => void;
 }
 
@@ -18,7 +29,7 @@ export function createAvatar(accent: THREE.Color): Avatar {
   body.scale.setScalar(1.42);
   group.add(body);
 
-  const leather = new THREE.MeshStandardMaterial({ color: 0x0a0c0b, roughness: 0.32, metalness: 0.35, side: THREE.DoubleSide });
+  const leather = new THREE.MeshStandardMaterial({ color: 0x101413, roughness: 0.3, metalness: 0.4, side: THREE.DoubleSide });
   const cloth = new THREE.MeshStandardMaterial({ color: 0x08090a, roughness: 0.8 });
   const boot = new THREE.MeshStandardMaterial({ color: 0x050505, roughness: 0.35, metalness: 0.3 });
   const skin = new THREE.MeshStandardMaterial({ color: 0xc79a78, roughness: 0.75 });
@@ -128,7 +139,7 @@ export function createAvatar(accent: THREE.Color): Avatar {
     setAura: (on) => {
       aura.visible = on;
     },
-    update: (time, dt, speed01) => {
+    update: (time, dt, speed01, pose) => {
       const moving = Math.min(1, speed01 * 3.5);
       stride += dt * (4.5 + speed01 * 9) * moving;
       const swing = Math.sin(stride) * 0.7 * moving;
@@ -148,6 +159,34 @@ export function createAvatar(accent: THREE.Color): Avatar {
       head.rotation.x = -lean * 0.6;
       marker.material.opacity = 0.34 + Math.sin(time * 3) * 0.1;
       aura.rotation.y = time * 1.2;
+
+      // Combat poses override the walk cycle.
+      body.rotation.y = 0;
+      body.rotation.z = 0;
+      if (pose.strike > 0) {
+        const swing = Math.sin(Math.min(1, pose.strike * 1.25) * Math.PI);
+        if (pose.heavy) {
+          // Kick: the right leg comes up and through, the body leans away from it.
+          legs[1].rotation.x = -1.55 * swing;
+          body.rotation.x = -0.28 * swing;
+          arms[0].rotation.x = 0.6 * swing;
+          arms[1].rotation.x = 0.6 * swing;
+        } else {
+          arms[1].rotation.x = -1.65 * swing;
+          arms[0].rotation.x = 0.5 * swing;
+          body.rotation.y = -0.45 * swing;
+          body.rotation.x = 0.16 * swing;
+        }
+      }
+      if (pose.dodge > 0) {
+        body.rotation.x = 0.75;
+        body.position.y = -0.22;
+        skirt.scale.set(1.1, 1, 1.5);
+      }
+      if (pose.down > 0) {
+        body.rotation.x = -1.35 * pose.down;
+        body.position.y = -0.1 * pose.down;
+      }
     },
   };
 }

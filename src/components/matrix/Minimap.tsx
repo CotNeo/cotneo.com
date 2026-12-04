@@ -65,6 +65,17 @@ const Minimap = ({ world, visited, size }: MinimapProps) => {
       }
 
       if (state) {
+        // Agents: red, and blinking while they are on the player's trail.
+        const blink = Math.floor(performance.now() / 180) % 2 === 0;
+        for (const agent of state.agents) {
+          ctx.fillStyle = agent.chasing && blink ? '#ffffff' : '#ff3b3b';
+          ctx.beginPath();
+          ctx.arc(at(agent.x), at(agent.z), agent.chasing ? 3 : 2.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      if (state) {
         ctx.save();
         ctx.translate(at(state.x), at(state.z));
         ctx.rotate(-state.heading);

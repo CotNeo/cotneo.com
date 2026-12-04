@@ -60,10 +60,18 @@ panel.
   node calls the same `/api/github/stats` route as the classic site.
 - **Isolated bundle**: three.js is loaded with `next/dynamic` on `/matrix` only, so the
   main page stays WebGL-free.
-- **No assets**: the city, the avatar and the sound are all procedural (instanced
-  geometry, GLSL, canvas-drawn road and sign textures, Web Audio rain and thunder).
+- **No assets**: the city, the figures and the sound are all procedural (instanced
+  geometry, GLSL, canvas-drawn road and sign textures, Web Audio rain, thunder and
+  gunfire).
+- **Agents**: programs in dark suits patrol the ring road. One that sees you gives chase,
+  fires at range (a laser shows where the shot will go) and strikes up close. Break its
+  line of sight, outrun it, or reach a plaza — agents cannot step onto one. `F` strikes
+  (every third blow is a kick), `Space` is focus: a dash that nothing can touch while the
+  world drops to quarter speed. Running out of health only puts you back at the spawn
+  plaza, agents freeze while a panel is open, and `P` switches the hunt off entirely.
 - **Controls**: WASD / arrows, Shift to sprint, E to open a node, click or tap to walk,
-  1–7 to jump to a section, V for code view; on touch screens an on-screen stick appears.
+  1–7 to jump to a section, V for code view; on touch screens a stick and two fight
+  buttons appear.
 - **Adaptive quality**: bloom and pixel ratio step down automatically when the frame rate
   drops; `?q=0…3` forces a tier.
 - Progress (visited nodes, collected shards, sound) is kept in `localStorage`.
