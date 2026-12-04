@@ -1,3 +1,5 @@
+import type { GameSound } from './engine';
+
 /**
  * Tiny synthesized soundtrack — no audio files. Everything is created on the
  * first user gesture (the "jack in" click), so autoplay policies are respected.
@@ -7,6 +9,7 @@ export class GameAudio {
   private master: GainNode | null = null;
   private rain: GainNode | null = null;
   private drone: GainNode | null = null;
+  private muffle: BiquadFilterNode | null = null;
   private noise: AudioBuffer | null = null;
   private muted = false;
 
@@ -25,7 +28,11 @@ export class GameAudio {
     const ctx = this.ctx;
     this.master = ctx.createGain();
     this.master.gain.value = this.muted ? 0 : 1;
-    this.master.connect(ctx.destination);
+    // Everything passes through one low-pass, which closes when time is slowed.
+    this.muffle = ctx.createBiquadFilter();
+    this.muffle.type = 'lowpass';
+    this.muffle.frequency.value = 18000;
+    this.master.connect(this.muffle).connect(ctx.destination);
 
     // Two seconds of white noise, reused for the rain and for thunder.
     this.noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
@@ -100,9 +107,48 @@ export class GameAudio {
     }
   }
 
+  /** Slowed time sounds like being under water: the top of every sound is cut off. */
+  setSlow(slow: boolean): void {
+    if (!this.ctx || !this.muffle) return;
+    this.muffle.frequency.setTargetAtTime(slow ? 700 : 18000, this.ctx.currentTime, slow ? 0.12 : 0.25);
+  }
+
   /** Combat sounds, all synthesized: a noise crack for gunfire, tones for everything else. */
-  play(sound: 'shot' | 'hurt' | 'strike' | 'hit' | 'heavy' | 'derez' | 'alert' | 'focus'): void {
+  play(sound: GameSound): void {
     switch (sound) {
+      case 'smg':
+        this.crack(0.075, 2400, 0.17);
+        this.tone(230, 70, 0.07, 0.09, 'square');
+        break;
+      case 'dodge':
+        this.crack(0.22, 600, 0.07);
+        this.tone(420, 110, 0.3, 0.05, 'sine');
+        break;
+      case 'slowIn':
+        this.tone(640, 60, 1.1, 0.09, 'sine');
+        this.tone(1280, 120, 1.1, 0.03, 'triangle');
+        break;
+      case 'slowOut':
+        this.tone(70, 520, 0.45, 0.06, 'sine');
+        break;
+      case 'halt':
+        this.tone(140, 210, 0.6, 0.08, 'sine');
+        this.tone(1100, 1500, 0.5, 0.025, 'triangle');
+        break;
+      case 'drop':
+        for (let i = 0; i < 4; i++) this.tone(2400 - i * 200, 1200, 0.05, 0.04, 'triangle', 0.25 + i * 0.07 + Math.random() * 0.04);
+        break;
+      case 'reload':
+        this.crack(0.04, 2800, 0.09);
+        this.crack(0.05, 2200, 0.1, 0.55);
+        this.crack(0.04, 3400, 0.11, 1.05);
+        break;
+      case 'empty':
+        this.crack(0.025, 4000, 0.06);
+        break;
+      case 'whiff':
+        this.crack(0.11, 1500, 0.035);
+        break;
       case 'shot':
         this.crack(0.16, 1800, 0.22);
         this.tone(170, 55, 0.14, 0.12, 'square');
@@ -130,17 +176,13 @@ export class GameAudio {
         this.tone(880, 880, 0.12, 0.07, 'square');
         this.tone(660, 660, 0.18, 0.07, 'square', 0.14);
         break;
-      case 'focus':
-        this.tone(520, 70, 0.9, 0.09, 'sine');
-        this.tone(1040, 140, 0.9, 0.035, 'triangle');
-        break;
     }
   }
 
   /** A short burst of filtered noise. */
-  private crack(duration: number, cutoff: number, volume: number): void {
+  private crack(duration: number, cutoff: number, volume: number, delay = 0): void {
     if (!this.ctx || !this.master || !this.noise || this.muted) return;
-    const t0 = this.ctx.currentTime;
+    const t0 = this.ctx.currentTime + delay;
     const source = this.ctx.createBufferSource();
     source.buffer = this.noise;
     const filter = this.ctx.createBiquadFilter();
@@ -191,6 +233,7 @@ export class GameAudio {
     this.rain = null;
     this.drone = null;
     this.noise = null;
+    this.muffle = null;
   }
 
   private tone(from: number, to: number, duration: number, volume: number, type: OscillatorType = 'sine', delay = 0): void {

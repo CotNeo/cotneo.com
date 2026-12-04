@@ -177,13 +177,13 @@ export function createGroundMaterial(
         vec3 lit = albedo * (ambientLight() + light * 1.15) * mix(0.78, 1.18, patches) * grain;
 
         // Rain rings on the wet ground.
-        vec2 g = p * 1.5;
+        vec2 g = p * 3.4;
         vec2 id = floor(g);
         vec2 f = fract(g) - 0.5;
         float h = hash21(id);
         float t = fract(uTime * (0.8 + h) + h * 7.0);
         vec2 jitter = (vec2(hash21(id + 3.1), hash21(id + 7.7)) - 0.5) * 0.5;
-        float ripple = (1.0 - t) * (1.0 - smoothstep(0.0, 0.04, abs(length(f - jitter) - t * 0.42)));
+        float ripple = (1.0 - t) * (1.0 - smoothstep(0.0, 0.05, abs(length(f - jitter) - t * 0.4)));
 
         // Wet asphalt mirrors whatever light is above it; puddles do it properly.
         vec3 mirror = light * 0.55 + vec3(0.008, 0.02, 0.014) * (1.0 + uFlash * 10.0);
@@ -284,52 +284,156 @@ export function createCityMaterial(shared: SharedUniforms): THREE.ShaderMaterial
 
       const vec3 MOON = vec3(-0.33, 0.52, 0.79);
 
+      const vec2 CELL = vec2(1.9, 2.9);
+
+      // A room behind the glass, traced as a box: walls, floor, ceiling with a light, something on the back wall.
+      vec3 roomBehind(vec2 wf, vec3 view, vec3 tangent, float r, float depthUnits) {
+        vec3 d = vec3(dot(view, tangent) / CELL.x, view.y / CELL.y, max(-dot(view, vNormal), 0.02) / depthUnits);
+        vec3 p = vec3(wf, 0.0);
+        float tx = d.x > 0.0 ? (1.0 - p.x) / max(d.x, 1e-4) : -p.x / min(d.x, -1e-4);
+        float ty = d.y > 0.0 ? (1.0 - p.y) / max(d.y, 1e-4) : -p.y / min(d.y, -1e-4);
+        float tz = 1.0 / d.z;
+        float t = min(tx, min(ty, tz));
+        vec3 h = p + d * t;
+        vec3 col;
+        if (t == tz) {
+          col = vec3(0.56, 0.5, 0.42);
+          float door = step(0.6, h.x) * step(h.x, 0.84) * step(h.y, 0.74);
+          col = mix(col, vec3(0.15, 0.11, 0.08), door * step(0.5, r));
+          float frame = step(0.16, h.x) * step(h.x, 0.44) * step(0.42, h.y) * step(h.y, 0.72);
+          col = mix(col, vec3(0.2, 0.32, 0.36), frame * step(r, 0.62));
+          float shelf = step(0.08, h.x) * step(h.x, 0.52) * step(h.y, 0.34);
+          col = mix(col, vec3(0.12, 0.09, 0.07), shelf * step(0.3, r));
+        } else if (t == ty) {
+          if (d.y > 0.0) {
+            col = vec3(0.7, 0.68, 0.62);
+            col += vec3(2.2) * (1.0 - smoothstep(0.04, 0.2, distance(h.xz, vec2(0.5, 0.45))));
+          } else {
+            col = vec3(0.24, 0.18, 0.13) * (0.8 + 0.2 * step(0.5, fract(h.x * 4.0)));
+          }
+        } else {
+          col = vec3(0.5, 0.46, 0.4);
+        }
+        return col * (1.0 - h.z * 0.5);
+      }
+
       vec3 facadeReal(vec2 fuv) {
-        vec2 wuv = vec2(fuv.x / 1.15, (fuv.y - 0.4) / 1.35);
+        vec3 view = normalize(vWorld - cameraPosition);
+        vec3 tangent = abs(vNormal.x) > 0.5 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+        float span = abs(vNormal.x) > 0.5 ? vSize.z : vSize.x;
+        float along = ((abs(vNormal.x) > 0.5 ? vLocal.z : vLocal.x) + 0.5) * span;
+
+        // Bays are fitted to the wall, so no window is ever cut by a corner.
+        float bays = max(1.0, floor((span - 0.5) / CELL.x));
+        float bay = (along - (span - bays * CELL.x) * 0.5) / CELL.x;
+        vec2 wuv = vec2(bay, (fuv.y - 0.25) / CELL.y);
         vec2 wc = floor(wuv);
         vec2 wf = fract(wuv);
-        float inWin = step(0.2, wf.x) * step(wf.x, 0.8) * step(0.24, wf.y) * step(wf.y, 0.8);
-        inWin *= step(0.4, fuv.y) * step(fuv.y, vSize.y - 0.75);
-        // keep a solid pier at both ends of the wall
-        float span = abs(vNormal.x) > 0.5 ? vSize.z : vSize.x;
-        float along = (abs(vNormal.x) > 0.5 ? vLocal.z : vLocal.x) + 0.5;
-        inWin *= step(0.35, along * span) * step(along * span, span - 0.35);
-
+        float inBays = step(0.0, bay) * step(bay, bays);
+        float storey = wc.y;
+        float top = floor((vSize.y - 0.7) / CELL.y);
+        float ground = 1.0 - step(0.5, storey);
         float r = hash21(wc + vSeed * 37.0);
-        float n1 = vnoise(fuv * vec2(3.0, 1.3) + vSeed * 10.0);
+
+        // --- the wall itself ---------------------------------------------
+        float brick = step(vTint.b * 1.22, vTint.r);
+        vec2 buv = vec2(fuv.x / 0.42 + step(0.5, fract(fuv.y / 0.22)) * 0.5, fuv.y / 0.11);
+        vec2 bf = fract(buv);
+        float mortar = (1.0 - smoothstep(0.0, 0.07, min(bf.x, 1.0 - bf.x) * 0.42 * 2.0)) + (1.0 - smoothstep(0.0, 0.12, min(bf.y, 1.0 - bf.y)));
+        float bricks = 0.82 + 0.3 * hash21(floor(buv) + vSeed) - clamp(mortar, 0.0, 1.0) * 0.28;
+        float n1 = vnoise(fuv * vec2(2.6, 1.1) + vSeed * 10.0);
         float streak = vnoise(vec2(fuv.x * 2.2 + vSeed * 5.0, fuv.y * 0.16));
-        vec3 wall = vTint * (0.72 + 0.36 * n1) * (0.78 + 0.32 * streak);
-        wall *= 1.0 - 0.28 * (1.0 - smoothstep(0.0, 0.1, wf.y));
+        float panels = 1.0 - 0.22 * (1.0 - smoothstep(0.0, 0.03, abs(wf.y - 0.02))) * step(0.0, storey);
+        vec3 wall = vTint * mix(panels * (0.78 + 0.3 * n1), bricks, brick) * (0.76 + 0.34 * streak);
+        // Cornice under the parapet, and the dirty band where the wall meets the pavement.
+        wall *= 1.0 - 0.3 * smoothstep(vSize.y - 0.95, vSize.y - 0.7, fuv.y) * (1.0 - smoothstep(vSize.y - 0.7, vSize.y - 0.62, fuv.y));
+        wall *= 0.62 + 0.38 * smoothstep(0.0, 0.5, fuv.y);
 
         float diffuse = 0.4 + 0.6 * max(dot(vNormal, MOON), 0.0);
-        float street = exp(-fuv.y * 0.32);
+        float street = exp(-fuv.y * 0.3);
         vec3 col = wall * (ambientLight() * diffuse * 1.5 + vec3(0.13, 0.2, 0.155) * street);
 
-        vec3 glass = vec3(0.01, 0.02, 0.017) + vec3(0.025, 0.05, 0.04) * wf.y * (1.0 + uFlash * 8.0);
-        float kind = fract(r * 17.0);
-        vec3 lamp = kind < 0.58 ? vec3(1.0, 0.76, 0.42) : (kind < 0.86 ? vec3(0.5, 1.0, 0.66) : vec3(0.42, 0.62, 1.0));
-        float flick = kind < 0.86 ? 1.0 : 0.55 + 0.45 * step(0.5, fract(uTime * (1.3 + r * 3.0) + r * 9.0));
-        float blind = 0.68 + 0.32 * step(0.5, fract(wf.y * 6.0 + r * 3.0));
-        vec3 winLit = lamp * (0.5 + 0.5 * (1.0 - wf.y)) * blind * flick * 1.1;
-        col = mix(col, mix(glass, winLit, step(0.76, r)), inWin);
+        // --- openings ------------------------------------------------------
+        vec2 lo = mix(vec2(0.2, 0.3), vec2(0.07, 0.08), ground);
+        vec2 hi = mix(vec2(0.8, 0.8), vec2(0.93, 0.74), ground);
+        vec2 edge = min(wf - lo, hi - wf);
+        float inWin = step(0.0, min(edge.x, edge.y)) * inBays * step(0.0, storey) * step(storey, top - 0.5);
+        // Sill under each upper window.
+        float sill = step(lo.x - 0.04, wf.x) * step(wf.x, hi.x + 0.04) * step(lo.y - 0.045, wf.y) * step(wf.y, lo.y) * (1.0 - ground) * inBays * step(0.0, storey) * step(storey, top - 0.5);
+        col = mix(col, col * 1.7 + 0.004, sill);
+
+        if (inWin > 0.5) {
+          float lit = step(mix(0.74, 0.5, ground), r);
+          float kind = fract(r * 17.0);
+          vec3 lamp = kind < 0.56 ? vec3(1.0, 0.74, 0.4) : (kind < 0.84 ? vec3(0.52, 1.0, 0.68) : vec3(0.42, 0.62, 1.0));
+          float flick = kind < 0.84 ? 1.0 : 0.55 + 0.45 * step(0.5, fract(uTime * (1.3 + r * 3.0) + r * 9.0));
+          vec2 roomUv = (wf - lo) / (hi - lo);
+          vec3 room = roomBehind(roomUv, view, tangent, r, mix(2.6, 4.0, ground));
+          // Net curtains in some windows, blinds part-way down in others.
+          float curtain = step(hash21(wc + vSeed * 11.0 + 3.0), 0.3) * (1.0 - ground);
+          room = mix(room, vec3(0.62, 0.56, 0.46) * (0.75 + 0.25 * sin(roomUv.x * 38.0)), curtain * 0.85);
+          float blind = step(1.0 - hash21(wc + 9.0) * 0.5, roomUv.y) * step(0.5, hash21(wc + 21.0)) * (1.0 - ground);
+          room = mix(room, vec3(0.5, 0.48, 0.42) * (0.7 + 0.3 * step(0.5, fract(roomUv.y * 22.0))), blind);
+
+          float fres = pow(1.0 - max(dot(-view, vNormal), 0.0), 3.0);
+          vec3 glass = vec3(0.008, 0.016, 0.014) + vec3(0.03, 0.06, 0.05) * (fres + 0.15) * (1.0 + uFlash * 8.0);
+          vec3 win = glass + room * lamp * lit * flick * 0.9 + room * 0.012 * (1.0 - lit);
+          // Frame and glazing bars.
+          float frame = 1.0 - smoothstep(0.0, 0.035, min(edge.x * CELL.x, edge.y * CELL.y));
+          float bars = (1.0 - smoothstep(0.0, 0.02, abs(roomUv.x - 0.5) * (hi.x - lo.x) * CELL.x)) * (1.0 - ground);
+          bars = max(bars, (1.0 - smoothstep(0.0, 0.02, abs(roomUv.y - 0.58) * (hi.y - lo.y) * CELL.y)) * (1.0 - ground));
+          win = mix(win, vec3(0.012, 0.014, 0.013), max(frame, bars));
+          col = win;
+        }
+
+        // Signboard over each shop: lit lettering on a dark fascia.
+        float fascia = step(0.78, wf.y) * step(wf.y, 0.93) * step(0.06, wf.x) * step(wf.x, 0.94) * ground * inBays;
+        if (fascia > 0.5) {
+          float open = step(0.42, hash21(wc + vSeed * 5.0 + 40.0));
+          float hue = hash21(wc + vSeed * 3.0 + 70.0);
+          vec3 neon = hue < 0.4 ? vec3(0.35, 1.0, 0.55) : (hue < 0.7 ? vec3(1.0, 0.72, 0.32) : (hue < 0.87 ? vec3(0.4, 0.8, 1.0) : vec3(1.0, 0.35, 0.5)));
+          vec2 g = vec2((wf.x - 0.06) / 0.88 * 9.0, (wf.y - 0.78) / 0.15);
+          float glyph = step(0.25, g.y) * step(g.y, 0.75) * step(0.2, fract(g.x)) * step(fract(g.x), 0.85) * step(0.3, hash21(floor(g.xx) + wc + vSeed));
+          glyph *= step(1.0, g.x) * step(g.x, 8.0);
+          col = vec3(0.012, 0.016, 0.014) + neon * glyph * open * 1.5;
+        }
         return col;
       }
 
       vec3 roofReal() {
-        float ex = (0.5 - abs(vLocal.x)) * vSize.x;
-        float ez = (0.5 - abs(vLocal.z)) * vSize.z;
-        float e = min(ex, ez);
-        float parapet = 1.0 - smoothstep(0.2, 0.26, e);
-        float n = vnoise(vWorld.xz * 2.6 + vSeed * 20.0);
-        vec3 col = vTint * 0.6 * (0.7 + 0.5 * n);
-        col = mix(col, vTint * 1.15, parapet);
-        float pud = smoothstep(0.58, 0.7, vnoise(vWorld.xz * 0.8 + vSeed * 5.0)) * (1.0 - parapet);
-        col = mix(col, vec3(0.1, 0.16, 0.13), pud * 0.6);
-        // tar seams and the odd patched square
-        vec2 seam = abs(fract(vWorld.xz / 1.9 + vSeed) - 0.5);
-        col *= 0.82 + 0.18 * smoothstep(0.0, 0.03, min(seam.x, seam.y));
-        col *= 0.85 + 0.3 * step(0.8, hash21(floor(vWorld.xz / 1.9 + vSeed)));
-        return col * ambientLight() * 1.35;
+        vec2 size = vSize.xz;
+        vec2 local = vLocal.xz * size;
+        vec2 fromEdge = size * 0.5 - abs(local);
+        float e = min(fromEdge.x, fromEdge.y);
+        float parapet = 1.0 - smoothstep(0.22, 0.27, e);
+        // The parapet shades the strip of roof just inside it.
+        float shade = 0.55 + 0.45 * smoothstep(0.27, 0.95, e);
+        vec2 q = vWorld.xz;
+        // Gravel over roofing felt, stained where water sits, lapped in strips.
+        float gravel = 0.72 + 0.56 * vnoise(q * 11.0) * vnoise(q * 27.0 + 3.0);
+        float stains = 0.68 + 0.5 * fbm(q * 0.6 + vSeed * 9.0);
+        vec3 col = vTint * 0.44 * gravel * stains;
+        float lap = abs(fract(q.x / 1.1 + vSeed) - 0.5);
+        col *= 0.84 + 0.16 * smoothstep(0.0, 0.03, lap);
+        col = mix(col * shade, vTint * (0.8 + 0.2 * vnoise(q * 6.0)), parapet);
+        float pud = smoothstep(0.58, 0.7, vnoise(q * 0.8 + vSeed * 5.0)) * (1.0 - parapet);
+        col = mix(col, vec3(0.08, 0.13, 0.11), pud * 0.6);
+        vec3 lit = col * ambientLight() * 1.35;
+        lit += vec3(0.02, 0.04, 0.03) * pud * (1.0 + uFlash * 12.0);
+
+        // A skylight on the bigger roofs: wired glass in a raised frame, lit from the stairwell below on some.
+        if (min(size.x, size.y) > 4.4) {
+          vec2 centre = (vec2(hash21(vec2(vSeed, 1.0)), hash21(vec2(vSeed, 2.0))) - 0.5) * size * 0.3;
+          vec2 sk = abs(local - centre);
+          float box = step(sk.x, 0.85) * step(sk.y, 0.55);
+          float glass = step(sk.x, 0.76) * step(sk.y, 0.46);
+          float wires = step(0.08, abs(fract(local.x * 2.2) - 0.5)) * step(0.06, abs(fract(local.y * 2.2) - 0.5));
+          float on = step(0.5, hash21(vec2(vSeed, 5.0)));
+          vec3 pane = mix(vec3(0.012, 0.022, 0.02), vec3(0.95, 0.74, 0.42) * 0.7, on) * (0.6 + 0.4 * wires);
+          lit = mix(lit, vTint * 0.08, box);
+          lit = mix(lit, pane, glass);
+        }
+        return lit;
       }
 
       vec3 buildingCode() {
@@ -357,10 +461,10 @@ export function createCityMaterial(shared: SharedUniforms): THREE.ShaderMaterial
         vec3 toFrag = vWorld - cameraPosition;
         float fragDist = length(toFrag);
         vec3 dir = toFrag / fragDist;
-        vec3 toP = uPlayer + vec3(0.0, 1.2, 0.0) - cameraPosition;
+        vec3 toP = uPlayer + vec3(0.0, 0.9, 0.0) - cameraPosition;
         float tP = dot(toP, dir);
         float dP = length(toP - dir * tP);
-        float occl = (1.0 - smoothstep(1.6, 4.2, dP)) * step(fragDist, tP - 0.4);
+        float occl = (1.0 - smoothstep(1.2, 3.1, dP)) * step(fragDist, tP - 0.4);
         float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
         if (occl * 0.95 > dither) discard;
 
@@ -670,7 +774,7 @@ export const GradeShader = {
       col *= 1.0 - d * (0.95 + uFocus * 1.1);
       col = mix(col, col * vec3(0.72, 1.12, 0.8) * 1.12, uFocus * 0.7);
       // Taking damage: red closes in from the corners.
-      col = mix(col, vec3(0.45, 0.02, 0.02) + col * vec3(1.0, 0.35, 0.35), clamp(uHurt * d * d * 6.0, 0.0, 0.7));
+      col = mix(col, vec3(0.4, 0.02, 0.02) + col * vec3(1.0, 0.4, 0.4), clamp(uHurt * d * d * 3.0, 0.0, 0.5));
       col += (hash(gl_FragCoord.xy) - 0.5) * 0.016;
 
       gl_FragColor = vec4(max(col, 0.0), 1.0);

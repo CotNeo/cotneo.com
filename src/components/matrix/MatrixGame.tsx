@@ -75,7 +75,16 @@ const MatrixGame = () => {
   const [finale, setFinale] = useState(false);
   const [showHelp, setShowHelp] = useState(true);
   const [codeView, setCodeView] = useState(true);
-  const [combat, setCombat] = useState<CombatState>({ health: 100, focus: 1, traced: false, downed: 0 });
+  const [combat, setCombat] = useState<CombatState>({
+    health: 100,
+    focus: 1,
+    traced: false,
+    downed: 0,
+    ammo: 30,
+    reloading: false,
+    slow: false,
+    held: 0,
+  });
   const [agentsOn, setAgentsOn] = useState(true);
   const [down, setDown] = useState(false);
   const agentsRef = useRef(true);
@@ -338,6 +347,10 @@ const MatrixGame = () => {
     if (panel) closeRef.current?.focus();
   }, [panel]);
 
+  useEffect(() => {
+    audioRef.current?.setSlow(combat.slow);
+  }, [combat.slow]);
+
   const nearNode = near ? NODE_BY_ID[near] : null;
   const panelNode = panel ? NODE_BY_ID[panel] : null;
   const panelIndex = panel ? NODES.findIndex((n) => n.id === panel) : -1;
@@ -478,21 +491,27 @@ const MatrixGame = () => {
               </div>
               <div>
                 <dt>
-                  <kbd>F</kbd>
+                  <kbd>mouse</kbd>
                 </dt>
-                <dd>strike an agent · every third blow is a kick</dd>
+                <dd>aim and fire · right button strikes · <kbd>R</kbd> reloads</dd>
+              </div>
+              <div>
+                <dt>
+                  <kbd>Q</kbd>
+                </dt>
+                <dd>hold to slow time</dd>
+              </div>
+              <div>
+                <dt>
+                  <kbd>C</kbd>
+                </dt>
+                <dd>hold to stop bullets in the air</dd>
               </div>
               <div>
                 <dt>
                   <kbd>Space</kbd>
                 </dt>
-                <dd>focus — dash through bullets while time slows</dd>
-              </div>
-              <div>
-                <dt>
-                  <kbd>click</kbd>
-                </dt>
-                <dd>walk there · scroll or pinch to zoom</dd>
+                <dd>dodge — nothing can touch you mid-lean</dd>
               </div>
               <div>
                 <dt>
@@ -509,7 +528,8 @@ const MatrixGame = () => {
             </dl>
             <p className="mt-4 text-[13px] leading-relaxed text-mist">
               <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-[#ff5252]">agents</span> patrol the ring
-              road. If one spots you, break its line of sight, outrun it, or reach a plaza — they cannot follow you there.
+              road and slip most bullets — shoot when they stop to aim, or get close and use your fists. Plazas are safe ground.
+              Just here for the CV? Press <kbd>P</kbd> and they leave you alone.
             </p>
             {visited.length > 0 && (
               <p className="mt-4 font-mono text-[11px] text-mist">
@@ -667,15 +687,33 @@ const MatrixGame = () => {
               </div>
               <div>
                 <dt>
+                  <kbd>mouse</kbd>
+                </dt>
+                <dd>aim · fire</dd>
+              </div>
+              <div>
+                <dt>
                   <kbd>F</kbd>
                 </dt>
                 <dd>strike</dd>
               </div>
               <div>
                 <dt>
+                  <kbd>Q</kbd>
+                </dt>
+                <dd>slow time</dd>
+              </div>
+              <div>
+                <dt>
+                  <kbd>C</kbd>
+                </dt>
+                <dd>stop bullets</dd>
+              </div>
+              <div>
+                <dt>
                   <kbd>Space</kbd>
                 </dt>
-                <dd>focus dodge</dd>
+                <dd>dodge</dd>
               </div>
             </dl>
           )}
@@ -694,13 +732,49 @@ const MatrixGame = () => {
 
           {!panel && (
             <div className="mx-touch mx-actions">
-              <button type="button" className="mx-action is-focus" onPointerDown={() => worldRef.current?.dodge()} aria-label="Focus dodge">
-                <span style={{ height: `${combat.focus * 100}%` }} aria-hidden />
-                focus
-              </button>
-              <button type="button" className="mx-action" onPointerDown={() => worldRef.current?.strike()} aria-label="Strike">
-                strike
-              </button>
+              <div className="mx-action-row">
+                <button
+                  type="button"
+                  className="mx-action is-small"
+                  onPointerDown={() => worldRef.current?.setSlow(true)}
+                  onPointerUp={() => worldRef.current?.setSlow(false)}
+                  onPointerCancel={() => worldRef.current?.setSlow(false)}
+                  onPointerLeave={() => worldRef.current?.setSlow(false)}
+                  aria-label="Hold to slow time"
+                >
+                  slow
+                </button>
+                <button
+                  type="button"
+                  className="mx-action is-small"
+                  onPointerDown={() => worldRef.current?.setHalt(true)}
+                  onPointerUp={() => worldRef.current?.setHalt(false)}
+                  onPointerCancel={() => worldRef.current?.setHalt(false)}
+                  onPointerLeave={() => worldRef.current?.setHalt(false)}
+                  aria-label="Hold to stop bullets"
+                >
+                  stop
+                </button>
+                <button type="button" className="mx-action is-small" onPointerDown={() => worldRef.current?.dodge()} aria-label="Dodge">
+                  dodge
+                </button>
+              </div>
+              <div className="mx-action-row">
+                <button type="button" className="mx-action" onPointerDown={() => worldRef.current?.strike()} aria-label="Strike">
+                  strike
+                </button>
+                <button
+                  type="button"
+                  className="mx-action is-fire"
+                  onPointerDown={() => worldRef.current?.setFiring(true)}
+                  onPointerUp={() => worldRef.current?.setFiring(false)}
+                  onPointerCancel={() => worldRef.current?.setFiring(false)}
+                  onPointerLeave={() => worldRef.current?.setFiring(false)}
+                  aria-label="Hold to fire"
+                >
+                  fire
+                </button>
+              </div>
             </div>
           )}
 
@@ -715,6 +789,13 @@ const MatrixGame = () => {
                 <span className="mx-bar is-focus">
                   <span style={{ width: `${combat.focus * 100}%` }} />
                 </span>
+                {agentsOn && (
+                  <span className={`mx-ammo${combat.reloading ? ' is-reloading' : ''}`} aria-label={combat.reloading ? 'Reloading' : `${combat.ammo} rounds`}>
+                    {combat.reloading ? 'reload' : String(combat.ammo).padStart(2, '0')}
+                    <i aria-hidden>/30</i>
+                  </span>
+                )}
+                {combat.held > 0 && <span className="mx-vital-label mx-held">{combat.held} held</span>}
                 {combat.downed > 0 && <span className="mx-vital-label mx-kills">agents ×{combat.downed}</span>}
               </div>
               {nearNode ? (
@@ -817,6 +898,7 @@ const MatrixGame = () => {
         </div>
       )}
       {combat.traced && phase === 'play' && !panel && <div className="mx-alert-frame" aria-hidden />}
+      {combat.slow && phase === 'play' && <p className="mx-slow-tag">focus</p>}
       {warping && <div className="mx-warp" aria-hidden />}
     </div>
   );

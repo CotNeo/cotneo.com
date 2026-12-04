@@ -413,6 +413,46 @@
   box-shadow: 0 0 10px #d8ffe6;
   transition: none;
 }
+.mx-ammo {
+  margin-left: 0.2rem;
+  color: #f4fff8;
+  font-size: 0.86rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+}
+.mx-ammo i {
+  margin-left: 0.15rem;
+  color: var(--color-mist);
+  font-size: 0.62rem;
+  font-style: normal;
+  font-weight: 400;
+}
+.mx-ammo.is-reloading {
+  color: var(--color-signal);
+  font-size: 0.66rem;
+  animation: mx-pulse 0.5s ease-in-out infinite;
+}
+.mx-held {
+  color: #6dffa8;
+}
+
+.mx-slow-tag {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 13;
+  transform: translate(-50%, 9.5rem);
+  color: rgba(214, 255, 226, 0.75);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.6em;
+  text-transform: uppercase;
+  text-shadow: 0 0 18px rgba(61, 255, 139, 0.8);
+  pointer-events: none;
+  animation: mx-fade 0.3s ease both;
+}
+
 .mx-vitals.is-low {
   border-color: #ff5252;
 }
@@ -498,9 +538,29 @@
 /* Fight buttons for touch screens, under the right thumb. */
 .mx-touch.mx-actions {
   left: auto;
-  right: max(1.1rem, env(safe-area-inset-right));
-  gap: 0.7rem;
+  right: max(0.9rem, env(safe-area-inset-right));
+  flex-direction: column;
   align-items: flex-end;
+  gap: 0.55rem;
+}
+.mx-action-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.55rem;
+}
+.mx-action.is-small {
+  width: 3.3rem;
+  height: 3.3rem;
+  font-size: 0.56rem;
+}
+.mx-action.is-fire {
+  width: 5.2rem;
+  height: 5.2rem;
+  border-color: rgba(255, 196, 120, 0.8);
+  color: #ffe9c9;
+}
+.mx-action.is-fire:active {
+  background: rgba(255, 170, 80, 0.32);
 }
 .mx-action {
   position: relative;
