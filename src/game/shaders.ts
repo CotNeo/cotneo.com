@@ -101,7 +101,7 @@ vec2 codeRain(vec2 uv, float seed, float flow) {
   float len = 10.0 + floor(hash21(vec2(cell.x, seed + 9.0)) * 18.0);
   float t = floor(uTime * speed * flow + cr * 200.0);
   float phase = mod(cell.y + t, len) / len;
-  float trail = pow(1.0 - phase, 2.6);
+  float trail = pow(clamp(1.0 - phase, 0.0, 1.0), 2.6);
   float head = step(phase, 0.5 / len);
   float swap = floor(uTime * (0.4 + 2.0 * hash21(cell + seed)) + hash21(cell * 1.7) * 10.0);
   float gi = floor(hash21(cell + swap * 0.173 + seed) * 64.0);
@@ -181,7 +181,7 @@ export function createGroundMaterial(
         float h = hash21(id);
         float t = fract(uTime * (0.8 + h) + h * 7.0);
         vec2 jitter = (vec2(hash21(id + 3.1), hash21(id + 7.7)) - 0.5) * 0.5;
-        float ripple = (1.0 - t) * smoothstep(0.04, 0.0, abs(length(f - jitter) - t * 0.42));
+        float ripple = (1.0 - t) * (1.0 - smoothstep(0.0, 0.04, abs(length(f - jitter) - t * 0.42)));
 
         // Wet asphalt mirrors whatever light is above it; puddles do it properly.
         vec3 mirror = light * 0.55 + vec3(0.008, 0.02, 0.014) * (1.0 + uFlash * 10.0);
@@ -290,7 +290,7 @@ export function createCityMaterial(shared: SharedUniforms): THREE.ShaderMaterial
         float n1 = vnoise(fuv * vec2(3.0, 1.3) + vSeed * 10.0);
         float streak = vnoise(vec2(fuv.x * 2.2 + vSeed * 5.0, fuv.y * 0.16));
         vec3 wall = vTint * (0.72 + 0.36 * n1) * (0.78 + 0.32 * streak);
-        wall *= 1.0 - 0.28 * smoothstep(0.1, 0.0, wf.y);
+        wall *= 1.0 - 0.28 * (1.0 - smoothstep(0.0, 0.1, wf.y));
 
         float diffuse = 0.4 + 0.6 * max(dot(vNormal, MOON), 0.0);
         float street = exp(-fuv.y * 0.32);
@@ -472,7 +472,7 @@ export function createLampConeMaterial(shared: SharedUniforms): THREE.ShaderMate
       varying vec3 vWorld;
       void main() {
         float real = 1.0 - smoothstep(uRealR - 1.6, uRealR + 1.6, distance(vWorld.xz, uWaveCenter.xz));
-        float a = (0.012 + 0.085 * pow(vUv.y, 2.4)) * real;
+        float a = (0.012 + 0.085 * pow(clamp(vUv.y, 0.0, 1.0), 2.4)) * real;
         // rain catching the light
         a *= 0.8 + 0.2 * sin(vUv.x * 90.0 + vUv.y * 30.0 - uTime * 14.0);
         gl_FragColor = vec4(uColor * a, a);
@@ -554,7 +554,7 @@ export function createBeamMaterial(color: THREE.Color, strength = 0.5): THREE.Sh
       uniform float uStrength;
       varying vec2 vUv;
       void main() {
-        float a = pow(1.0 - vUv.y, 2.2) * uStrength;
+        float a = pow(clamp(1.0 - vUv.y, 0.0, 1.0), 2.2) * uStrength;
         gl_FragColor = vec4(uColor * a, a);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -564,8 +564,38 @@ export function createBeamMaterial(color: THREE.Color, strength = 0.5): THREE.Sh
 }
 
 /* ------------------------------------------------------------------ */
-/* Final grade                                                         */
+/* Post-processing                                                     */
 /* ------------------------------------------------------------------ */
+
+/**
+ * Runs straight after the scene render. A single NaN or infinite pixel in the
+ * float render target is smeared by the bloom blur into screen-sized black
+ * blocks, so anything that is not a finite colour is replaced before bloom
+ * ever sees it.
+ */
+export const SanitizeShader = {
+  name: 'MatrixSanitize',
+  uniforms: {
+    tDiffuse: { value: null as THREE.Texture | null },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    varying vec2 vUv;
+    void main() {
+      vec3 c = texture2D(tDiffuse, vUv).rgb;
+      if (any(isnan(c)) || any(isinf(c))) c = vec3(0.0);
+      gl_FragColor = vec4(clamp(c, 0.0, 24.0), 1.0);
+    }
+  `,
+};
+
 
 /**
  * Last pass before output: the green cast, a little desaturation, a vignette,
