@@ -50,6 +50,14 @@ const Navbar = () => {
                 {link.label}
               </a>
             ))}
+            <Link
+              href="/matrix"
+              className="inline-flex items-center gap-1.5 font-mono text-xs text-accent hover:text-white transition-colors duration-200"
+              title="Play this CV as a 3D game"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-accent animate-pulse" />
+              /matrix
+            </Link>
             <a
               href="/cv.pdf"
               target="_blank"
@@ -104,6 +112,13 @@ const Navbar = () => {
                 {link.label}
               </a>
             ))}
+            <Link
+              href="/matrix"
+              onClick={() => setMenuOpen(false)}
+              className="block px-2 py-2 font-mono text-sm text-accent"
+            >
+              ▶ Play the Matrix CV
+            </Link>
             <a
               href="/cv.pdf"
               target="_blank"

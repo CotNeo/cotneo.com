@@ -119,3 +119,59 @@ body {
   opacity: 1;
   transform: translateY(0);
 }
+
+/* Doorway card to /matrix (MatrixCta): a small tile of falling glyphs, CSS only. */
+.matrix-cta {
+  box-shadow: 0 0 0 0 rgba(45, 212, 191, 0);
+}
+.matrix-cta:hover {
+  box-shadow: 0 10px 44px -14px rgba(45, 212, 191, 0.45);
+}
+.matrix-cta-tile {
+  position: relative;
+  display: flex;
+  flex: none;
+  justify-content: space-around;
+  width: 3.75rem;
+  height: 3.75rem;
+  overflow: hidden;
+  border-radius: 0.6rem;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 40%, var(--color-edge));
+  background: #030a09;
+}
+.matrix-cta-col {
+  width: 0.7rem;
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  line-height: 0.82rem;
+  color: var(--color-accent);
+  opacity: 0.75;
+  word-break: break-all;
+  text-align: center;
+  animation: matrix-cta-fall linear infinite;
+  mask-image: linear-gradient(to bottom, transparent, black 30%, black 80%, transparent);
+  -webkit-mask-image: linear-gradient(to bottom, transparent, black 30%, black 80%, transparent);
+}
+.matrix-cta-play {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #f2fffb;
+  font-size: 1rem;
+  text-shadow: 0 0 12px rgba(45, 212, 191, 0.9);
+  background: radial-gradient(circle, rgba(3, 10, 9, 0.85) 25%, transparent 70%);
+  transition: transform 0.3s ease;
+}
+.matrix-cta:hover .matrix-cta-play {
+  transform: scale(1.2);
+}
+@keyframes matrix-cta-fall {
+  from {
+    transform: translateY(-50%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}

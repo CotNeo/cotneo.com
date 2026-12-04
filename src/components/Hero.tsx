@@ -2,6 +2,7 @@
 
 import Reveal from './ui/Reveal';
 import DownloadCV from './DownloadCV';
+import MatrixCta from './MatrixCta';
 import { site, socials } from '@/data/profile';
 import {
   FaGithub,
@@ -64,8 +65,12 @@ const Hero = () => {
             </div>
           </Reveal>
 
+          <Reveal delay={280}>
+            <MatrixCta />
+          </Reveal>
+
           <Reveal delay={320}>
-            <div className="mt-10 flex items-center gap-2">
+            <div className="mt-8 flex items-center gap-2">
               {socials.map((s) => (
                 <a
                   key={s.id}
@@ -131,6 +136,14 @@ const Hero = () => {
                   <span className="w-2 h-2 rounded-full bg-signal animate-pulse" />
                   shipping to production · learning aws
                 </p>
+              </div>
+              <div>
+                <p className="text-mist">
+                  <span className="text-accent">$</span> ./matrix --play
+                </p>
+                <a href="/matrix" className="text-accent hover:text-white underline-offset-4 hover:underline transition-colors">
+                  launch the playable cv →
+                </a>
               </div>
             </div>
           </div>

@@ -23,6 +23,7 @@ src/
 ├── app/
 │   ├── layout.tsx           # SEO metadata + JSON-LD Person schema
 │   ├── page.tsx             # section composition
+│   ├── matrix/page.tsx      # /matrix — the playable CV (see below)
 │   └── api/
 │       ├── chat/            # AI assistant (OpenAI + fallbacks + rate limiting)
 │       └── github/          # live GitHub stats
@@ -31,12 +32,34 @@ src/
     ├── Hero.tsx             # terminal-card hero
     ├── Experience.tsx       # timeline
     ├── Skills.tsx           # skill groups with honest proficiency levels
+    ├── matrix/              # /matrix interface: HUD, minimap, joystick, section panels
     └── ...                  # About, Projects, Certificates, Contact, Footer
+game/                        # /matrix world: three.js engine, shaders, map layout, audio
 ```
 
 Sections animate with a lightweight IntersectionObserver + CSS transition
 (`prefers-reduced-motion` respected) — no animation library on the main page,
 no WebGL. First Load JS ≈ 171 kB.
+
+## /matrix — the playable CV
+
+[cotneo.com/matrix](https://www.cotneo.com/matrix) is the same portfolio as a small
+three.js game: a near top-down map of a city made of code, with one landmark per site
+section (About, Experience, Projects, Skills, GitHub, Contact, CV). Walk onto a
+landmark's glowing pad — or pick it from the top bar — and that section opens in a side
+panel.
+
+- **One source of truth**: every panel renders from `src/data/profile.ts`, and the GitHub
+  node calls the same `/api/github/stats` route as the classic site.
+- **Isolated bundle**: three.js is loaded with `next/dynamic` on `/matrix` only, so the
+  main page stays WebGL-free.
+- **No assets**: the city, the avatar and the sound are all procedural (instanced
+  geometry, GLSL "code rain", Web Audio).
+- **Controls**: WASD / arrows, Shift to sprint, E to open a node, click or tap to walk,
+  1–7 to jump to a section; on touch screens an on-screen stick appears.
+- **Adaptive quality**: bloom and pixel ratio step down automatically when the frame rate
+  drops; `?q=0…3` forces a tier.
+- Progress (visited nodes, collected shards, sound) is kept in `localStorage`.
 
 The `docs/` folder contains career content sources (CV, LinkedIn, GitHub README,
 case-study drafts, SEO notes) that this site's content is derived from.
